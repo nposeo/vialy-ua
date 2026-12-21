@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { SpeedInsights } from '@vercel/speed-insights/next';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './globals.css';
 
@@ -39,7 +40,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="uk" className="h-full antialiased">
-      <body className="min-h-full overflow-hidden bg-slate-100 text-slate-900">{children}</body>
+      <body className="min-h-full overflow-hidden bg-slate-100 text-slate-900">
+        {children}
+        <SpeedInsights />
+      </body>
     </html>
   );
 }
