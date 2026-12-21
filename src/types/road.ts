@@ -1,0 +1,143 @@
+import type { Feature, LineString } from 'geojson';
+import type { RouteCamera } from '@/types/camera';
+
+/** Координата у форматі GeoJSON: [довгота, широта]. */
+export type LngLatTuple = [number, number];
+
+export interface RoadProperties {
+  /** Унікальний ідентифікатор ділянки (використовується для вибору та оновлення). */
+  id: string;
+  /** Офіційний номер траси, наприклад «М06». */
+  ref: string;
+  /** Повна назва траси, наприклад «Київ — Житомир — Рівне — Львів — Ужгород». */
+  name: string;
+  /** Короткий напрямок для картки, наприклад «Київ — Ужгород». */
+  region: string;
+  /** Середній рейтинг покриття від 1.0 до 5.0. */
+  rating: number;
+  /** Кількість оцінок водіїв. */
+  ratingsCount: number;
+}
+
+export type RoadFeature = Feature<LineString, RoadProperties> & { id: string };
+
+/** Колекція оцінених ділянок доріг із файлу /roads.geojson. */
+export interface RoadsData {
+  type: 'FeatureCollection';
+  features: RoadFeature[];
+}
+
+export type RatingTier = 'good' | 'fair' | 'poor';
+
+export const RATING_COLORS: Record<RatingTier, string> = {
+  good: '#22c55e',
+  fair: '#eab308',
+  poor: '#ef4444',
+};
+
+/** Визначає категорію покриття за рейтингом. */
+export function getRatingTier(rating: number): RatingTier {
+  if (rating >= 4) return 'good';
+  if (rating >= 2.5) return 'fair';
+  return 'poor';
+}
+
+export function getRatingColor(rating: number): string {
+  return RATING_COLORS[getRatingTier(rating)];
+}
+
+export function getRatingLabel(rating: number): string {
+  switch (getRatingTier(rating)) {
+    case 'good':
+      return 'Хороший асфальт';
+    case 'fair':
+      return 'Задовільний стан';
+    case 'poor':
+      return 'Критичний стан';
+  }
+}
+
+export interface MatchedRoad {
+  id: string;
+  ref: string;
+  rating: number;
+}
+
+/** Теги швидкого відгуку про стан ділянки. */
+export const REPORT_TAGS = [
+  'Ями',
+  'Колія',
+  'Ремонт дороги',
+  'Гарний асфальт',
+  'Слизько',
+] as const;
+
+export type ReportTag = (typeof REPORT_TAGS)[number];
+
+/** Максимальна довжина текстового коментаря до відгуку. */
+export const MAX_REPORT_COMMENT_LENGTH = 200;
+
+/** Актуальна оцінка ділянки з таблиці road_ratings. */
+export interface RoadRatingRecord {
+  roadId: string;
+  rating: number;
+  reportsCount: number;
+}
+
+/** Відгук водія з таблиці road_reports. */
+export interface RoadReport {
+  id: number;
+  roadId: string;
+  rating: number;
+  tags: ReportTag[];
+  comment: string | null;
+  createdAt: string;
+}
+
+
+export interface RouteMetrics {
+  /** Середній рейтинг покриття на оцінених ділянках маршруту (0, якщо оцінок немає). */
+  avgRating: number;
+  /** «Штрафний» час у секундах: погані ділянки множаться на 5, середні — на 2. */
+  penaltyDuration: number;
+  /** Довжина маршруту, що припадає на оцінені ділянки, км. */
+  ratedDistanceKm: number;
+  /** Загальна довжина маршруту, км. */
+  totalDistanceKm: number;
+  /** Частка маршруту з відомими оцінками (0..1). */
+  coverage: number;
+  /** Оцінені траси, які перетинає маршрут. */
+  matchedRoads: MatchedRoad[];
+}
+
+export interface RouteAlternative {
+  id: string;
+  geometry: LineString;
+  /** Реальний час у дорозі за OSRM, секунди. */
+  duration: number;
+  /** Довжина маршруту за OSRM, метри. */
+  distance: number;
+  /** Камери автофіксації в радіусі 50 м від лінії маршруту, у порядку від старту до фінішу. */
+  cameras: RouteCamera[];
+  metrics: RouteMetrics;
+}
+
+export type RouteMode = 'fast' | 'comfort';
+
+export interface MapPoint {
+  lng: number;
+  lat: number;
+}
+
+export interface GeocodingResult extends MapPoint {
+  id: string;
+  /** Повна адреса для поля вводу. */
+  label: string;
+  /** Основна назва (місто, село, вулиця). */
+  name: string;
+  /** Другорядна частина адреси: регіон, країна. */
+  details: string;
+  city?: string;
+  region?: string;
+  country?: string;
+}

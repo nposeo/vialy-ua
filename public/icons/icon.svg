@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Vialy UA — дорога та щит із позначкою">
+  <defs>
+    <linearGradient id="vialy-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a" />
+      <stop offset="1" stop-color="#1e3a8a" />
+    </linearGradient>
+    <linearGradient id="vialy-shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b82f6" />
+      <stop offset="1" stop-color="#1d4ed8" />
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#vialy-bg)" />
+
+  <!-- Стилізована дорога в перспективі -->
+  <path d="M206 48 L306 48 L414 512 L98 512 Z" fill="#cbd5e1" />
+  <path d="M206 48 L306 48 L414 512 L98 512 Z" fill="none" stroke="#e2e8f0" stroke-width="8" stroke-linejoin="round" />
+
+  <!-- Переривчаста осьова розмітка -->
+  <g fill="none" stroke="#fbbf24" stroke-linecap="round">
+    <path d="M256 72 L256 104" stroke-width="9" />
+    <path d="M256 380 L256 420" stroke-width="14" />
+    <path d="M256 440 L256 482" stroke-width="19" />
+  </g>
+
+  <!-- Щит із позначкою -->
+  <path d="M256 138 C286 156 316 164 342 166 L342 250 C342 306 304 348 256 370 C208 348 170 306 170 250 L170 166 C196 164 226 156 256 138 Z" fill="#0f172a" fill-opacity="0.35" transform="translate(0 10)" />
+  <path d="M256 128 C286 146 316 154 342 156 L342 240 C342 296 304 338 256 360 C208 338 170 296 170 240 L170 156 C196 154 226 146 256 128 Z" fill="url(#vialy-shield)" stroke="#ffffff" stroke-width="10" stroke-linejoin="round" />
+  <path d="M210 246 L242 278 L304 208" fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

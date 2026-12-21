@@ -1,0 +1,321 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont,
+    "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+}
+
+:root {
+  --background: #f1f5f9;
+  --foreground: #0f172a;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+/* Поява картки ділянки: знизу на смартфонах, справа на десктопі */
+@keyframes vialy-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vialy-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.vialy-drawer {
+  animation: vialy-sheet-up 0.32s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@media (min-width: 768px) {
+  .vialy-drawer {
+    animation-name: vialy-panel-in;
+  }
+}
+
+/* Маркери початку й кінця маршруту */
+.vialy-marker {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 3px solid #ffffff;
+  box-shadow:
+    0 0 0 3px rgba(15, 23, 42, 0.12),
+    0 4px 12px rgba(15, 23, 42, 0.35);
+}
+
+.vialy-marker--origin {
+  background-color: #22c55e;
+}
+
+.vialy-marker--destination {
+  background-color: #2563eb;
+}
+
+/* Елементи керування MapLibre у стилі застосунку */
+.maplibregl-map {
+  font-family: inherit;
+}
+
+.maplibregl-canvas:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
+
+.maplibregl-ctrl-group {
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: 0 10px 28px -10px rgba(15, 23, 42, 0.35) !important;
+}
+
+.maplibregl-ctrl-group button {
+  width: 36px;
+  height: 36px;
+}
+
+.maplibregl-ctrl-bottom-right {
+  margin: 0 12px 16px 0;
+  transition:
+    margin 0.25s ease,
+    opacity 0.2s ease;
+}
+
+.maplibregl-ctrl-attrib {
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+@media (min-width: 768px) {
+  [data-drawer-open="true"] .maplibregl-ctrl-bottom-right {
+    margin-right: 404px;
+  }
+}
+
+@media (max-width: 767px) {
+  [data-drawer-open="true"] .maplibregl-ctrl-bottom-right,
+  [data-drawer-open="true"] .maplibregl-ctrl-bottom-left {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* На невисоких екранах легенда та панель пошуку не мають перетинатися */
+@media (min-width: 768px) and (max-height: 780px) {
+  .vialy-legend-routes,
+  .vialy-legend-camera-items {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 720px) {
+  .vialy-panel-hint {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 680px) {
+  .vialy-legend {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vialy-drawer {
+    animation: none;
+  }
+
+  .vialy-install-banner {
+    animation: none;
+  }
+
+  .maplibregl-ctrl-bottom-right {
+    transition: none;
+  }
+}
+
+/* Іконки камер у легенді */
+.vialy-legend-camera-icon {
+  position: relative;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background-color: #f59e0b;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.35);
+}
+
+.vialy-legend-camera-icon::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 2px;
+  background-color: #ffffff;
+}
+
+.vialy-legend-camera-icon--active {
+  background-color: #e11d48;
+  box-shadow:
+    0 0 0 3px rgba(225, 29, 72, 0.22),
+    0 1px 3px rgba(15, 23, 42, 0.35);
+}
+
+/* Попап камери автофіксації */
+.maplibregl-popup-content {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 18px 45px -14px rgba(15, 23, 42, 0.45);
+  font-family: var(--font-sans);
+}
+
+.maplibregl-popup-close-button {
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  color: #64748b;
+  font-size: 18px;
+  line-height: 22px;
+}
+
+.maplibregl-popup-close-button:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.vialy-camera-popup {
+  min-width: 186px;
+  max-width: 244px;
+  padding-right: 14px;
+  color: #0f172a;
+}
+
+.vialy-camera-popup__badge {
+  display: inline-block;
+  margin-bottom: 5px;
+  border-radius: 9999px;
+  background-color: #fef3c7;
+  padding: 1px 7px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #b45309;
+}
+
+.vialy-camera-popup__title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.vialy-camera-popup__limit {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #b45309;
+}
+
+.vialy-camera-popup__direction {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #475569;
+}
+
+/* Плашка встановлення PWA: внизу екрана, з урахуванням «челки» та safe-area. */
+@keyframes vialy-install-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.vialy-install-banner {
+  position: absolute;
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+  margin-inline: auto;
+  width: auto;
+  max-width: 30rem;
+  pointer-events: auto;
+  animation: vialy-install-banner-in 0.28s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@media (min-width: 768px) {
+  .vialy-install-banner {
+    bottom: 1.5rem;
+  }
+}
+
+/* Під час відкритої картки ділянки плашка не заважає формі відгуку. */
+[data-drawer-open="true"] .vialy-install-banner {
+  display: none;
+}
+
+/*
+ * Коли плашка видима, легенда та кнопки масштабу піднімаються над нею,
+ * щоб керування картою залишалося доступним.
+ */
+main[data-install-banner="true"] .vialy-legend-wrap {
+  bottom: calc(1rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
+}
+
+main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
+  margin-bottom: calc(16px + var(--vialy-install-banner-height, 0px) + 0.75rem);
+}
+
+@media (min-width: 768px) {
+  main[data-install-banner="true"] .vialy-legend-wrap {
+    bottom: calc(1.5rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
+  }
+
+  main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
+    margin-bottom: calc(24px + var(--vialy-install-banner-height, 0px) + 0.75rem);
+  }
+}
