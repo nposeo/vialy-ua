@@ -169,6 +169,54 @@ button:disabled {
   }
 }
 
+/* Модальне вікно «Топ водіїв тижня» */
+@keyframes vialy-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vialy-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.vialy-leaderboard-backdrop {
+  animation: vialy-fade-in 0.18s ease both;
+}
+
+.vialy-leaderboard-modal {
+  animation: vialy-modal-in 0.24s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+/* Коли картка ділянки відкрита на десктопі, плаваюча кнопка кубка ховається,
+   щоб не перекриватися з нею (у картці нагороди є окреме посилання на рейтинг). */
+[data-drawer-open="true"] .vialy-leaderboard-button {
+  display: none;
+}
+
+/* Плашка з нагородою після відправки відгуку */
+.vialy-award {
+  animation: vialy-fade-in 0.24s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vialy-leaderboard-backdrop,
+  .vialy-leaderboard-modal,
+  .vialy-award {
+    animation: none;
+  }
+}
+
 /* Іконки камер у легенді */
 .vialy-legend-camera-icon {
   position: relative;

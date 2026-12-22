@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import InstallPwaBanner from '@/components/InstallPwaBanner';
+import LeaderboardModal from '@/components/LeaderboardModal';
 import MapCanvas from '@/components/MapCanvas';
 import MapLegend from '@/components/MapLegend';
 import RoadDrawer from '@/components/RoadDrawer';
@@ -10,6 +11,11 @@ import SearchPanel from '@/components/SearchPanel';
 import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
 import { supabaseStatus } from '@/lib/supabase';
 import { normalizeCameras } from '@/services/camerasService';
+import {
+  getOrCreateDeviceId,
+  getOrCreateDriverProfile,
+  updateDriverNickname,
+} from '@/services/gamificationService';
 import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
 import {
   buildRouteAlternatives,
@@ -17,6 +23,7 @@ import {
   recalculateRouteMetrics,
 } from '@/services/routingService';
 import type { CamerasData } from '@/types/camera';
+import type { DriverProfile } from '@/types/gamification';
 import type {
   GeocodingResult,
   RoadFeature,
@@ -126,6 +133,14 @@ export default function HomePage() {
   const [cameras, setCameras] = useState<CamerasData | null>(null);
   const [showCameras, setShowCameras] = useState(true);
 
+  // Гейміфікація: анонімний device_id у localStorage, профіль водія та модалка лідерів.
+  // device_id читається лише в браузері й не впливає на серверну розмітку.
+  const [deviceId] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : getOrCreateDeviceId(),
+  );
+  const [profile, setProfile] = useState<DriverProfile | null>(null);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+
   // Актуальні оцінки з бази перекривають демонстраційні з roads.geojson,
   // а оцінки, надіслані в цій сесії, мають найвищий пріоритет.
   const roads = useMemo<RoadsData | null>(() => {
@@ -173,6 +188,25 @@ export default function HomePage() {
   useEffect(() => {
     camerasRef.current = cameras;
   }, [cameras]);
+
+  // Анонімний профіль водія: device_id генерується в localStorage при першому вході,
+  // а бали й ранг підтягуються з Supabase (якщо база налаштована).
+  useEffect(() => {
+    if (!supabaseStatus.configured || !deviceId) return;
+
+    let active = true;
+    getOrCreateDriverProfile(deviceId)
+      .then((loadedProfile) => {
+        if (active) setProfile(loadedProfile);
+      })
+      .catch(() => {
+        // Профіль довантажиться пізніше (у картці відгуку чи в рейтингу) — застосунок працює далі.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [deviceId]);
 
   // Оцінки із Supabase завантажуються паралельно з геометрією трас у MapCanvas.
   useEffect(() => {
@@ -357,16 +391,19 @@ export default function HomePage() {
 
   // Відгук зберігається в Supabase; після успіху оцінка одразу потрапляє
   // в локальний стан і перефарбовує лінію, а метрики маршрутів перераховуються.
+  // Водночас нараховуються бали, і оновлений профіль одразу оновлює ранг у UI.
   const handleSubmitReport = useCallback(
     async (
       roadId: string,
       input: { rating: number; tags: ReportTag[]; comment: string },
     ) => {
+      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
       const result = await submitRoadReport({
         roadId,
         rating: input.rating,
         tags: input.tags,
         comment: input.comment,
+        deviceId: currentDeviceId,
       });
 
       setLocalRatings((previous) => {
@@ -379,10 +416,36 @@ export default function HomePage() {
         return next;
       });
 
+      if (result.driver) {
+        setProfile(result.driver);
+      }
+
       return result;
     },
-    [],
+    [deviceId],
   );
+
+  const handleSaveNickname = useCallback(
+    async (nickname: string): Promise<DriverProfile> => {
+      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
+      const updated = await updateDriverNickname(currentDeviceId, nickname);
+      setProfile(updated);
+      return updated;
+    },
+    [deviceId],
+  );
+
+  const handleProfileChange = useCallback((updated: DriverProfile) => {
+    setProfile(updated);
+  }, []);
+
+  const handleOpenLeaderboard = useCallback(() => {
+    setLeaderboardOpen(true);
+  }, []);
+
+  const handleCloseLeaderboard = useCallback(() => {
+    setLeaderboardOpen(false);
+  }, []);
 
   return (
     <main
@@ -425,7 +488,21 @@ export default function HomePage() {
         selectedRoute={selectedRoute}
         isRouting={isRouting}
         routingError={routingError}
+        onOpenLeaderboard={handleOpenLeaderboard}
       />
+
+      <button
+        type="button"
+        onClick={handleOpenLeaderboard}
+        aria-label="Відкрити топ водіїв тижня"
+        title="Топ водіїв тижня"
+        className="vialy-leaderboard-button pointer-events-auto absolute right-5 top-5 z-20 hidden items-center gap-2 rounded-full border border-amber-200/80 bg-white/95 px-3.5 py-2 text-xs font-bold text-slate-800 shadow-[0_12px_35px_-10px_rgba(15,23,42,0.3)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 md:inline-flex"
+      >
+        <span aria-hidden="true" className="text-base leading-none">
+          🏆
+        </span>
+        Топ тижня
+      </button>
 
       <div
         className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${
@@ -465,8 +542,21 @@ export default function HomePage() {
         <RoadDrawer
           key={selectedRoad.properties.id}
           road={selectedRoad}
+          profile={profile}
+          deviceId={deviceId}
           onClose={handleRoadClose}
           onSubmit={handleSubmitReport}
+          onSaveNickname={handleSaveNickname}
+          onOpenLeaderboard={handleOpenLeaderboard}
+        />
+      )}
+
+      {leaderboardOpen && (
+        <LeaderboardModal
+          deviceId={deviceId}
+          profile={profile}
+          onClose={handleCloseLeaderboard}
+          onProfileChange={handleProfileChange}
         />
       )}
 

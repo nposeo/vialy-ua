@@ -15,34 +15,62 @@ import {
   Loader2,
   MapPin,
   MessageSquare,
+  PartyPopper,
   RefreshCw,
   Ruler,
   Star,
   ThumbsUp,
+  Trophy,
   X,
 } from 'lucide-react';
 import { length } from '@turf/turf';
 import { useRoadReports } from '@/hooks/useRoadReports';
 import { formatCooldown, getRatingCooldownRemainingMs, markRoadRated } from '@/lib/ratingCooldown';
 import { supabaseStatus } from '@/lib/supabase';
+import {
+  DEFAULT_NICKNAME,
+  NICKNAME_MAX_LENGTH,
+  getDriverRank,
+  getHelpfulVotedIds,
+  markHelpfulVoted,
+  markReportHelpful,
+  validateNickname,
+} from '@/services/gamificationService';
 import type { SubmitReportResult } from '@/services/ratingsService';
 import { formatDistance } from '@/services/routingService';
+import type { DriverProfile } from '@/types/gamification';
 import {
   MAX_REPORT_COMMENT_LENGTH,
   REPORT_TAGS,
   getRatingColor,
   getRatingLabel,
   type RoadFeature,
+  type RoadReport,
   type ReportTag,
 } from '@/types/road';
 
 interface RoadDrawerProps {
   road: RoadFeature;
+  /** Поточний анонімний профіль водія (null, поки не завантажено або в демо-режимі). */
+  profile: DriverProfile | null;
+  /** Анонімний UUID пристрою для голосів «Актуально». */
+  deviceId: string | null;
   onClose: () => void;
   onSubmit: (
     roadId: string,
     input: { rating: number; tags: ReportTag[]; comment: string },
   ) => Promise<SubmitReportResult>;
+  /** Зберігає позивний водія для таблиці лідерів. */
+  onSaveNickname: (nickname: string) => Promise<DriverProfile>;
+  /** Відкриває модальне вікно «Топ водіїв тижня». */
+  onOpenLeaderboard?: () => void;
+}
+
+interface LastAward {
+  pointsAwarded: number;
+  isPioneer: boolean;
+  totalPoints: number;
+  rankLabel: string;
 }
 
 const STARS = [1, 2, 3, 4, 5];
@@ -73,9 +101,18 @@ function formatReportDate(value: string): string {
  * (зірки, теги, коментар) та останні відгуки водіїв із Supabase.
  * На смартфонах виїжджає знизу (Bottom Sheet), на десктопі — панель праворуч.
  */
-export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps) {
+export default function RoadDrawer({
+  road,
+  profile,
+  deviceId,
+  onClose,
+  onSubmit,
+  onSaveNickname,
+  onOpenLeaderboard,
+}: RoadDrawerProps) {
   const { properties, geometry } = road;
   const roadId = properties.id;
+  const profileNickname = profile?.nickname ?? null;
 
   const [selectedStars, setSelectedStars] = useState(0);
   const [hoveredStars, setHoveredStars] = useState(0);
@@ -86,12 +123,31 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [cooldownRemainingMs, setCooldownRemainingMs] = useState(0);
 
+  // Гейміфікація: нагорода за відгук, позивний і голоси «Актуально».
+  const [lastAward, setLastAward] = useState<LastAward | null>(null);
+  // null — показуємо збережений позивний із профілю; рядок — чернетка користувача.
+  const [nicknameDraft, setNicknameDraft] = useState<string | null>(null);
+  const [nicknameSaving, setNicknameSaving] = useState(false);
+  const [nicknameError, setNicknameError] = useState<string | null>(null);
+  const [nicknameSaved, setNicknameSaved] = useState(false);
+  const [votedIds, setVotedIds] = useState<ReadonlySet<number>>(() =>
+    typeof window === 'undefined' ? new Set<number>() : new Set(getHelpfulVotedIds()),
+  );
+  const [votingReportId, setVotingReportId] = useState<number | null>(null);
+  const [helpfulError, setHelpfulError] = useState<string | null>(null);
+  const awardRef = useRef<HTMLDivElement | null>(null);
+
+  const savedNickname =
+    profileNickname && profileNickname !== DEFAULT_NICKNAME ? profileNickname : '';
+  const nicknameInput = nicknameDraft ?? savedNickname;
+
   const {
     reports,
     isLoading: reportsLoading,
     error: reportsError,
     refresh: refreshReports,
     prependReport,
+    applyHelpfulVotes,
   } = useRoadReports(roadId);
 
   const resetTimerRef = useRef<number | null>(null);
@@ -103,6 +159,12 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
       }
     };
   }, []);
+
+  // Показуємо плашку з нагородою в полі зору після успішної відправки.
+  useEffect(() => {
+    if (!lastAward) return;
+    awardRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [lastAward]);
 
   // Обмеження «один відгук на ділянку раз на годину» з localStorage.
   useEffect(() => {
@@ -136,6 +198,9 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
   function handleStarPick(star: number): void {
     setSelectedStars(star);
     setJustSubmitted(false);
+    setLastAward(null);
+    setNicknameSaved(false);
+    setNicknameError(null);
     setSubmitError(null);
   }
 
@@ -194,6 +259,14 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
       setHoveredStars(0);
       setSelectedTags([]);
       setComment('');
+      setNicknameSaved(false);
+      setNicknameError(null);
+      setLastAward({
+        pointsAwarded: result.pointsAwarded,
+        isPioneer: result.isPioneer,
+        totalPoints: result.driver?.points ?? profile?.points ?? 0,
+        rankLabel: getDriverRank(result.driver?.reportsCount ?? profile?.reportsCount ?? 0).label,
+      });
 
       const insertedReport = result.report;
       if (insertedReport) {
@@ -215,6 +288,62 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
       );
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleNicknameSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (nicknameSaving) return;
+
+    const validation = validateNickname(nicknameInput);
+    if (!validation.ok) {
+      setNicknameError(validation.error);
+      setNicknameSaved(false);
+      return;
+    }
+
+    setNicknameSaving(true);
+    setNicknameError(null);
+    setNicknameSaved(false);
+
+    try {
+      const updated = await onSaveNickname(validation.value);
+      setNicknameDraft(updated.nickname);
+      setNicknameSaved(true);
+    } catch (error: unknown) {
+      setNicknameError(
+        error instanceof Error ? error.message : 'Не вдалося зберегти позивний. Спробуйте ще раз.',
+      );
+    } finally {
+      setNicknameSaving(false);
+    }
+  }
+
+  async function handleHelpfulVote(report: RoadReport): Promise<void> {
+    if (!deviceId || !supabaseStatus.configured || votingReportId !== null) return;
+    if (votedIds.has(report.id)) return;
+    if (report.deviceId && report.deviceId === deviceId) return;
+
+    setVotingReportId(report.id);
+    setHelpfulError(null);
+
+    try {
+      const result = await markReportHelpful(report.id, deviceId);
+      markHelpfulVoted(report.id);
+      setVotedIds((previous) => {
+        const next = new Set(previous);
+        next.add(report.id);
+        return next;
+      });
+      applyHelpfulVotes(report.id, result.helpfulVotes);
+    } catch (error: unknown) {
+      setHelpfulError(
+        error instanceof Error
+          ? error.message
+          : 'Не вдалося підтвердити актуальність. Спробуйте ще раз.',
+      );
+    } finally {
+      setVotingReportId(null);
     }
   }
 
@@ -451,7 +580,7 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
           </button>
 
           <div aria-live="polite">
-            {justSubmitted && (
+            {justSubmitted && !lastAward && (
               <p
                 role="status"
                 className="mt-3 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-medium text-emerald-700"
@@ -475,6 +604,86 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
             Оцінка одразу перераховує середній рейтинг і змінює колір траси на карті.
           </p>
         </form>
+
+        {lastAward && (
+          <div
+            ref={awardRef}
+            role="status"
+            aria-live="polite"
+            className="vialy-award mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-800"
+          >
+            <p className="flex items-start gap-2 text-sm font-bold leading-snug">
+              <PartyPopper className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                Дякуємо! +{lastAward.pointsAwarded} балів. Ваш ранг: {lastAward.rankLabel}
+              </span>
+            </p>
+            {lastAward.isPioneer && (
+              <p className="mt-1.5 text-[11px] font-medium leading-relaxed text-emerald-700">
+                Ви перший водій на цій ділянці — нараховано бонус першопрохідця!
+              </p>
+            )}
+            <p className="mt-1 text-[11px] font-medium text-emerald-700">
+              Разом балів: <span className="font-bold tabular-nums">{lastAward.totalPoints}</span>
+            </p>
+
+            <form onSubmit={handleNicknameSubmit} className="mt-3 border-t border-emerald-200/80 pt-3" noValidate>
+              <label htmlFor="driver-nickname" className="block text-[11px] font-semibold text-emerald-900">
+                Позивний для таблиці лідерів{' '}
+                <span className="font-normal text-emerald-700">(необов’язково)</span>
+              </label>
+              <div className="mt-1.5 flex gap-2">
+                <input
+                  id="driver-nickname"
+                  type="text"
+                  value={nicknameInput}
+                  onChange={(event) => {
+                    setNicknameDraft(event.target.value.slice(0, NICKNAME_MAX_LENGTH));
+                    setNicknameSaved(false);
+                    setNicknameError(null);
+                  }}
+                  maxLength={NICKNAME_MAX_LENGTH}
+                  autoComplete="nickname"
+                  placeholder="Напр., Сокіл"
+                  disabled={nicknameSaving}
+                  className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={nicknameSaving || nicknameInput.trim().length === 0}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-emerald-300"
+                >
+                  {nicknameSaving && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                  Зберегти
+                </button>
+              </div>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-emerald-700/90">
+                2–24 символи. Позивний потрапить у «Топ водіїв тижня».
+              </p>
+              {nicknameError && (
+                <p role="alert" className="mt-1.5 text-[11px] font-medium text-red-700">
+                  {nicknameError}
+                </p>
+              )}
+              {nicknameSaved && (
+                <p role="status" className="mt-1.5 text-[11px] font-semibold text-emerald-700">
+                  Позивний збережено.
+                </p>
+              )}
+            </form>
+
+            {onOpenLeaderboard && (
+              <button
+                type="button"
+                onClick={onOpenLeaderboard}
+                className="mt-2.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 underline decoration-emerald-300 underline-offset-2 transition hover:text-emerald-900"
+              >
+                <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                Подивитися топ водіїв тижня
+              </button>
+            )}
+          </div>
+        )}
 
         <section
           aria-labelledby="recent-reports-title"
@@ -533,59 +742,141 @@ export default function RoadDrawer({ road, onClose, onSubmit }: RoadDrawerProps)
               Ще немає відгуків. Будьте першим водієм, хто оцінить цю ділянку.
             </p>
           ) : (
-            <ul className="mt-3 space-y-2">
-              {reports.map((report) => (
-                <li
-                  key={report.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div
-                      className="flex items-center gap-0.5"
-                      aria-label={`Оцінка ${report.rating} з 5`}
+            <>
+              <ul className="mt-3 space-y-2">
+                {reports.map((report) => {
+                  const authorRank = getDriverRank(report.authorReportsCount);
+                  const authorName = report.authorNickname ?? DEFAULT_NICKNAME;
+                  const isOwn = Boolean(deviceId && report.deviceId === deviceId);
+                  const isVoted = votedIds.has(report.id);
+                  const isVoting = votingReportId === report.id;
+                  const isHelpfulDisabled =
+                    isOwn || isVoted || isVoting || votingReportId !== null || !supabaseStatus.configured;
+
+                  return (
+                    <li
+                      key={report.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
                     >
-                      {STARS.map((star) => (
-                        <Star
-                          key={star}
-                          className={`h-3 w-3 ${
-                            star <= Math.round(report.rating)
-                              ? 'text-amber-400'
-                              : 'text-slate-300'
-                          }`}
-                          fill={star <= Math.round(report.rating) ? 'currentColor' : 'none'}
-                          strokeWidth={1.8}
-                          aria-hidden="true"
-                        />
-                      ))}
-                    </div>
-                    <time className="text-[10px] text-slate-400" dateTime={report.createdAt}>
-                      {formatReportDate(report.createdAt)}
-                    </time>
-                  </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-xs font-bold text-slate-800">
+                            {authorName}
+                          </span>
+                          {isOwn && (
+                            <span className="shrink-0 rounded-full bg-blue-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-blue-700 ring-1 ring-blue-200">
+                              Ви
+                            </span>
+                          )}
+                        </div>
+                        <time className="shrink-0 text-[10px] text-slate-400" dateTime={report.createdAt}>
+                          {formatReportDate(report.createdAt)}
+                        </time>
+                      </div>
 
-                  {report.tags.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {report.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200"
-                        >
-                          {tag}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                          {authorRank.label}
                         </span>
-                      ))}
-                    </div>
-                  )}
+                        <div
+                          className="flex items-center gap-0.5"
+                          aria-label={`Оцінка ${report.rating} з 5`}
+                        >
+                          {STARS.map((star) => (
+                            <Star
+                              key={star}
+                              className={`h-3 w-3 ${
+                                star <= Math.round(report.rating)
+                                  ? 'text-amber-400'
+                                  : 'text-slate-300'
+                              }`}
+                              fill={star <= Math.round(report.rating) ? 'currentColor' : 'none'}
+                              strokeWidth={1.8}
+                              aria-hidden="true"
+                            />
+                          ))}
+                        </div>
+                      </div>
 
-                  {report.comment ? (
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
-                      {report.comment}
-                    </p>
-                  ) : (
-                    <p className="mt-1.5 text-[11px] italic text-slate-400">Без коментаря</p>
-                  )}
-                </li>
-              ))}
-            </ul>
+                      {report.tags.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {report.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {report.comment ? (
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                          {report.comment}
+                        </p>
+                      ) : (
+                        <p className="mt-1.5 text-[11px] italic text-slate-400">Без коментаря</p>
+                      )}
+
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleHelpfulVote(report)}
+                          disabled={isHelpfulDisabled}
+                          aria-pressed={isVoted}
+                          aria-label={
+                            isOwn
+                              ? 'Не можна підтверджувати актуальність власного відгуку'
+                              : isVoted
+                                ? 'Ви вже підтвердили актуальність цього відгуку'
+                                : 'Позначити відгук актуальним'
+                          }
+                          title={
+                            isOwn
+                              ? 'Не можна підтверджувати власний відгук'
+                              : isVoted
+                                ? 'Дякуємо за підтвердження!'
+                                : 'Відгук актуальний? Підтвердьте це'
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed ${
+                            isVoted
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50'
+                          }`}
+                        >
+                          {isVoting ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <ThumbsUp
+                              className={`h-3 w-3 ${isVoted ? 'fill-current' : ''}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>Актуально</span>
+                          {report.helpfulVotes > 0 && (
+                            <span className="tabular-nums">· {report.helpfulVotes}</span>
+                          )}
+                        </button>
+                        {isVoted && (
+                          <span className="text-[10px] font-medium text-emerald-600">
+                            Дякуємо!
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {helpfulError && (
+                <p
+                  role="alert"
+                  className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] font-medium text-red-700"
+                >
+                  {helpfulError}
+                </p>
+              )}
+            </>
           )}
         </section>
       </div>

@@ -1,5 +1,10 @@
 import { getSupabaseClient } from '@/lib/supabase';
 import {
+  mapDriverProfileRow,
+  type DriverProfileRow,
+} from '@/services/gamificationService';
+import type { DriverProfile } from '@/types/gamification';
+import {
   MAX_REPORT_COMMENT_LENGTH,
   REPORT_TAGS,
   type RoadRatingRecord,
@@ -24,12 +29,19 @@ interface RoadReportRow {
   tags: string[] | null;
   comment: string | null;
   created_at: string;
+  device_id?: string | null;
+  author_nickname?: string | null;
+  helpful_votes?: number | string | null;
+  author_reports_count?: number | string | null;
 }
 
 interface SubmitRoadReportRow {
   rating: number | string | null;
   reports_count: number | string | null;
   report: RoadReportRow | null;
+  driver?: DriverProfileRow | null;
+  points_awarded?: number | string | null;
+  is_pioneer?: boolean | null;
 }
 
 export interface SubmitReportInput {
@@ -37,12 +49,25 @@ export interface SubmitReportInput {
   rating: number;
   tags: ReportTag[];
   comment: string;
+  /** Анонімний UUID пристрою для нарахування балів (необов'язковий). */
+  deviceId?: string | null;
 }
 
 export interface SubmitReportResult {
   rating: number;
   reportsCount: number;
   report: RoadReport | null;
+  /** Оновлений профіль водія (null, якщо deviceId не передано). */
+  driver: DriverProfile | null;
+  /** Скільки балів нараховано за цей відгук. */
+  pointsAwarded: number;
+  /** Чи це перша оцінка ділянки (бонус першопрохідця +20). */
+  isPioneer: boolean;
+}
+
+function toNonNegativeInt(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
 }
 
 function clampRating(value: number): number {
@@ -62,6 +87,16 @@ function mapReportRow(row: RoadReportRow): RoadReport {
     tags: Array.isArray(row.tags) ? row.tags.filter(isReportTag) : [],
     comment: row.comment?.trim() || null,
     createdAt: row.created_at,
+    deviceId:
+      typeof row.device_id === 'string' && row.device_id.trim()
+        ? row.device_id.trim()
+        : null,
+    authorNickname:
+      typeof row.author_nickname === 'string' && row.author_nickname.trim()
+        ? row.author_nickname.trim()
+        : null,
+    helpfulVotes: toNonNegativeInt(row.helpful_votes),
+    authorReportsCount: toNonNegativeInt(row.author_reports_count),
   };
 }
 
@@ -101,16 +136,19 @@ export async function fetchRoadRatings(): Promise<Map<string, RoadRatingRecord>>
   return ratings;
 }
 
-/** Останні відгуки водіїв для конкретної ділянки (до 3 штук). */
+/**
+ * Останні відгуки водіїв для конкретної ділянки (до 3 штук) разом із
+ * позивним, рангом і лічильником «Актуально» автора.
+ * Дані віддає security definer функція get_recent_road_reports.
+ */
 export async function fetchRecentReports(roadId: string): Promise<RoadReport[]> {
   const client = getSupabaseClient();
 
   const { data, error } = await client
-    .from('road_reports')
-    .select('id, road_id, rating, tags, comment, created_at')
-    .eq('road_id', roadId)
-    .order('created_at', { ascending: false })
-    .limit(RECENT_REPORTS_LIMIT)
+    .rpc('get_recent_road_reports', {
+      p_road_id: roadId,
+      p_limit: RECENT_REPORTS_LIMIT,
+    })
     .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
 
   if (error) {
@@ -121,12 +159,14 @@ export async function fetchRecentReports(roadId: string): Promise<RoadReport[]> 
 }
 
 /**
- * Зберігає новий відгук і атомарно перераховує середній рейтинг у базі.
+ * Зберігає новий відгук, атомарно перераховує середній рейтинг у базі
+ * та нараховує бали водію за device_id (+10 за відгук, +20 — за першу
+ * оцінку ділянки).
  *
  * Уся робота виконується у PostgreSQL-функції submit_road_report
  * (див. supabase/schema.sql): вставка в road_reports + upsert у road_ratings
- * за формулою (старий_рейтинг × стара_кількість + нова_оцінка) / (стара_кількість + 1).
- * Це виключає гонки, коли двоє водіїв оцінюють ділянку одночасно.
+ * за формулою (старий_рейтинг × стара_кількість + нова_оцінка) / (стара_кількість + 1)
+ * + оновлення driver_profiles. Це виключає гонки між водіями.
  */
 export async function submitRoadReport(input: SubmitReportInput): Promise<SubmitReportResult> {
   const client = getSupabaseClient();
@@ -141,6 +181,7 @@ export async function submitRoadReport(input: SubmitReportInput): Promise<Submit
       p_rating: safeRating,
       p_tags: safeTags,
       p_comment: safeComment.length > 0 ? safeComment : null,
+      p_device_id: input.deviceId ?? null,
     })
     .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
 
@@ -156,9 +197,26 @@ export async function submitRoadReport(input: SubmitReportInput): Promise<Submit
     throw new Error('База даних повернула некоректну відповідь. Спробуйте надіслати оцінку ще раз.');
   }
 
+  const mappedReport = row.report ? mapReportRow(row.report) : null;
+  const driver = mapDriverProfileRow(row.driver, input.deviceId ?? '');
+
+  // У відповіді RPC немає author_reports_count для щойно створеного відгуку,
+  // тому беремо актуальний ранг і позивний із оновленого профілю водія.
+  const report =
+    mappedReport && driver
+      ? {
+          ...mappedReport,
+          authorNickname: driver.nickname,
+          authorReportsCount: driver.reportsCount,
+        }
+      : mappedReport;
+
   return {
     rating: clampRating(rating),
     reportsCount: Math.max(0, Math.floor(reportsCount)),
-    report: row.report ? mapReportRow(row.report) : null,
+    report,
+    driver,
+    pointsAwarded: toNonNegativeInt(row.points_awarded),
+    isPioneer: Boolean(row.is_pioneer),
   };
 }

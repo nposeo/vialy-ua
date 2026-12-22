@@ -54,6 +54,8 @@ interface SearchPanelProps {
   selectedRoute: RouteAlternative | null;
   isRouting: boolean;
   routingError: string | null;
+  /** Відкриває модальне вікно «Топ водіїв тижня» (кнопка з кубком у шапці на мобільних). */
+  onOpenLeaderboard?: () => void;
 }
 
 interface AddressFieldProps {
@@ -551,6 +553,7 @@ export default function SearchPanel({
   selectedRoute,
   isRouting,
   routingError,
+  onOpenLeaderboard,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
 
@@ -574,9 +577,22 @@ export default function SearchPanel({
               </p>
             </div>
           </div>
-          <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:inline-flex">
-            MVP
-          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:inline-flex">
+              MVP
+            </span>
+            {onOpenLeaderboard && (
+              <button
+                type="button"
+                onClick={onOpenLeaderboard}
+                aria-label="Відкрити топ водіїв тижня"
+                title="Топ водіїв тижня"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-lg leading-none shadow-sm transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 md:hidden"
+              >
+                <span aria-hidden="true">🏆</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex items-stretch gap-2">

@@ -92,6 +92,14 @@ export interface RoadReport {
   tags: ReportTag[];
   comment: string | null;
   createdAt: string;
+  /** Анонімний ідентифікатор пристрою автора (null для старих відгуків). */
+  deviceId: string | null;
+  /** Позивний автора (або «Анонімний водій»). */
+  authorNickname: string | null;
+  /** Скільки водіїв підтвердили актуальність відгуку. */
+  helpfulVotes: number;
+  /** Кількість відгуків автора — для визначення його рангу. */
+  authorReportsCount: number;
 }
 
 
