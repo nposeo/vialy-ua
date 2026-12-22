@@ -10,7 +10,7 @@ import type {
   RouteMode,
 } from '@/types/road';
 
-const OSRM_ROUTE_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
+const ROUTE_ENDPOINT = '/api/route';
 const MAX_ALTERNATIVES = 3;
 
 /** Крок дискретизації маршруту для оцінки покриття, км. */
@@ -81,22 +81,32 @@ export async function fetchOsrmRoutes(
   destination: MapPoint,
   signal?: AbortSignal,
 ): Promise<OsrmRoute[]> {
-  const coordinates = `${origin.lng.toFixed(6)},${origin.lat.toFixed(6)};${destination.lng.toFixed(6)},${destination.lat.toFixed(6)}`;
+  // Запит іде через серверний проксі /api/route, щоб уникнути CORS/User-Agent
+  // обмежень публічного OSRM у продакшні.
   const params = new URLSearchParams({
-    overview: 'full',
-    geometries: 'geojson',
-    alternatives: 'true',
-    steps: 'false',
+    lon1: origin.lng.toFixed(6),
+    lat1: origin.lat.toFixed(6),
+    lon2: destination.lng.toFixed(6),
+    lat2: destination.lat.toFixed(6),
   });
 
-  const response = await fetch(`${OSRM_ROUTE_ENDPOINT}/${coordinates}?${params.toString()}`, {
+  const response = await fetch(`${ROUTE_ENDPOINT}?${params.toString()}`, {
     method: 'GET',
     headers: { Accept: 'application/json' },
     signal,
   });
 
   if (!response.ok) {
-    throw new Error(`Сервіс маршрутизації тимчасово недоступний (код ${response.status})`);
+    let upstreamMessage: string | undefined;
+    try {
+      const errorBody = (await response.json()) as { message?: string };
+      upstreamMessage = errorBody?.message;
+    } catch {
+      // Відповідь не є JSON — використаємо стандартне повідомлення нижче.
+    }
+    throw new Error(
+      upstreamMessage || `Сервіс маршрутизації тимчасово недоступний (код ${response.status})`,
+    );
   }
 
   const data = (await response.json()) as OsrmResponse;

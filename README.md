@@ -13,8 +13,8 @@
 - **lucide-react** — іконки
 - Зовнішні API без платних ключів і без власного сервера:
   - стиль карти — `NEXT_PUBLIC_MAP_STYLE_URL`;
-  - пошук адрес — [Photon](https://photon.komoot.io/) (komoot);
-  - маршрути — публічний [OSRM](https://router.project-osrm.org/) (`overview=full&geometries=geojson&alternatives=true`).
+  - пошук адрес — [Photon](https://photon.komoot.io/) (komoot) із резервним [Nominatim OSM](https://nominatim.openstreetmap.org/), запити йдуть через серверний проксі `/api/geocode`;
+  - маршрути — публічний [OSRM](https://router.project-osrm.org/) (`overview=full&geometries=geojson&alternatives=true`) через серверний проксі `/api/route`.
 
 ## Швидкий старт
 
@@ -75,7 +75,7 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
   - `/roads.geojson`, статика Next.js (`/_next/static/…`), іконки, манифест, воркер MapLibre та ресурси стилю карти (`style.json`, спрайти, шрифти) — за стратегією **Stale-While-Revalidate**: одразу віддається копія з кешу, у фоні вона оновлюється;
   - тайли карти (`basemaps.cartocdn.com`, `demotiles.maplibre.org`, `tile.openstreetmap.org` тощо) — в окремому кеші **`map-tiles-cache`**, не більше **200 тайлів**; після перевищення ліміту найстаріші записи витісняються;
   - навігаційні HTML-запити — спочатку мережа з таймаутом 4 с, за слабкого інтернету або офлайн — збережена оболонка; якщо кешу ще немає, повертається українська офлайн-сторінка;
-  - запити до Supabase, OSRM і Photon не перехоплюються, тому без мережі застосунок показує свої звичайні українські повідомлення про помилки, а не «зависає».
+  - запити до Supabase та `/api/*` (проксі OSRM/Photon) не перехоплюються, тому без мережі застосунок показує свої звичайні українські повідомлення про помилки, а не «зависає».
 - **Плашка встановлення (`InstallPwaBanner`)**:
   - на Android / Chrome перехоплює `beforeinstallprompt` і за кнопкою **«Встановити додаток»** відкриває нативне вікно встановлення;
   - на iOS / Safari показує підказку: *«Щоб встановити: натисніть "Поділитися" ⬆️ та виберіть "На початковий екран"»*;
@@ -198,6 +198,8 @@ src/
     manifest.ts                 # веб-манифест PWA (/manifest.webmanifest)
     page.tsx                    # серверна сторінка: generateMetadata, ?road, динамічний маркер
     api/og/route.tsx            # GET /api/og?road={id}: динамічна OpenGraph-картинка 1200×630
+    api/geocode/route.ts        # GET /api/geocode?q=...: серверний проксі Photon із резервом Nominatim
+    api/route/route.ts          # GET /api/route?lon1=&lat1=&lon2=&lat2=: серверний проксі OSRM
     globals.css                 # Tailwind, анімації, стилі маркерів/контролів/плашки PWA
   components/
     HomeClient.tsx              # клієнтський стан застосунку: дороги, маршрути, оцінки, ?road
@@ -217,10 +219,10 @@ src/
   services/
     camerasService.ts           # нормалізація cameras.geojson, українські підписи напрямків
     gamificationService.ts      # device_id, ранги, бали, позивний, «Актуально», топ тижня
-    geocodingService.ts         # Photon + DebouncedGeocoder
+    geocodingService.ts         # запити до /api/geocode + DebouncedGeocoder
     ratingsService.ts           # читання оцінок/відгуків, RPC-запис із балами
     roadPreviewService.ts       # дані ділянки для метаданих/OG: Supabase або fallback із GeoJSON
-    routingService.ts           # OSRM, оцінка перетинів, камери на маршруті, вибір маршруту
+    routingService.ts           # запити до /api/route, оцінка перетинів, камери на маршруті, вибір маршруту
   types/
     camera.ts                   # типи камер і камер на маршруті
     gamification.ts             # типи профілю водія, рангів і таблиці лідерів
@@ -239,7 +241,7 @@ src/
 ## Особливості реалізації
 
 - **MapLibre GL 6 і Next.js.** Починаючи з v6, `maplibre-gl` не має default-експорту, тому модуль імпортується динамічно в `useEffect` (`import('maplibre-gl')`), а типи — через `import type`. Бандлер не зберігає відносний шлях до воркера, тому `setWorkerUrl('/maplibre-gl-worker.mjs')` вказує на копію в `public/`. Копія оновлюється автоматично після `npm install`; за потреби її можна відновити вручну: `node scripts/copy-maplibre-worker.mjs`.
-- **Photon.** Параметр `lang` підтримує лише `default/de/en/fr`; використовується `lang=default` разом із `bbox` України, тому підказки повертаються українською.
+- **Серверні проксі для геокодування та маршрутів.** Публічні Photon, Nominatim і OSRM можуть блокувати прямі запити з браузера на продакшн-домені (CORS/User-Agent), тому фронтенд звертається до власних Route Handlers: `GET /api/geocode?q=...` (Photon із зміщенням до центру України, без `lang=uk`, заголовок `User-Agent: VialyUA-App/1.0`; у разі помилки або порожньої відповіді — резервний Nominatim із `countrycodes=ua&accept-language=uk` і приведенням до єдиного формату `GeocodingResult`) та `GET /api/route?lon1=&lat1=&lon2=&lat2=` (проксі OSRM із тим самим `User-Agent`). Обидва проксі мають таймаути на зовнішні запити й українські повідомлення про помилки.
 - **Оновлення рейтингів.** Геометрія `/roads.geojson` і оцінки з `road_ratings` завантажуються паралельно; записи з БД перекривають демо-значення, а якщо запису немає — використовується `rating` із GeoJSON. Новий відгук викликає RPC `submit_road_report`, яка в одній транзакції додає запис у `road_reports` і робить upsert у `road_ratings` за формулою `(старий_рейтинг × стара_кількість + нова_оцінка) / (стара_кількість + 1)`. Після успіху стан оновлюється локально, колір лінії перефарбовується через `setData`, а метрики вже побудованих маршрутів перераховуються без повторного запиту до OSRM.
 - **Штрафний час** для маршруту, що проходить неоціненими дорогами, враховує їх із множником 1 і не спотворює середній рейтинг.
 - **OG-картинка та Cache Components.** У Next.js 16 з `cacheComponents: true` експорт `runtime = 'edge'` не підтримується (маршрути виконуються на Node.js runtime), тому `src/app/api/og/route.tsx` його не містить — `ImageResponse` із `next/og` однаково генерує PNG на сервері. `generateMetadata` читає `searchParams`, тому сторінка `src/app/page.tsx` містить крихітний динамічний маркер із `await connection()` у `<Suspense>`, а клієнтська логіка винесена в `HomeClient.tsx`. Уся верстка OG-картки побудована на Satori-сумісному flexbox-CSS (без `grid` і складних ефектів).
