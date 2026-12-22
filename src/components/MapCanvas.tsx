@@ -32,6 +32,8 @@ interface MapCanvasProps {
   routes: RouteAlternative[];
   selectedRouteId: string | null;
   selectedRoadId: string | null;
+  /** Ділянка, до якої карта має плавно перелетіти (з параметра ?road={id}). */
+  focusRoadId: string | null;
   origin: MapPoint | null;
   destination: MapPoint | null;
   onRoadsLoaded: (data: RoadsData) => void;
@@ -523,6 +525,34 @@ function fitMapToRoute(map: MapLibreMap, route: RouteAlternative): void {
   });
 }
 
+/** Центр обмежувального прямокутника лінії — ціль для flyTo. */
+function getGeometryCenter(
+  coordinates: ReadonlyArray<ReadonlyArray<number>>,
+): LngLatTuple | null {
+  const bounds = getCoordinatesBounds(coordinates);
+  if (!bounds) return null;
+  return [(bounds[0][0] + bounds[1][0]) / 2, (bounds[0][1] + bounds[1][1]) / 2];
+}
+
+/** Плавно наближає карту до ділянки з урахуванням відкритої картки праворуч/знизу. */
+function flyToRoad(map: MapLibreMap, road: RoadFeature): void {
+  const center = getGeometryCenter(road.geometry.coordinates);
+  if (!center) return;
+
+  const isDesktop = window.matchMedia('(min-width: 768px)').matches;
+  const viewportHeight = window.innerHeight || 800;
+
+  map.flyTo({
+    center,
+    zoom: 10.5,
+    duration: 1500,
+    essential: true,
+    padding: isDesktop
+      ? { top: 0, bottom: 0, left: 0, right: 380 }
+      : { top: 0, bottom: Math.min(420, Math.round(viewportHeight * 0.48)), left: 0, right: 0 },
+  });
+}
+
 function createMarkerElement(kind: 'origin' | 'destination'): HTMLDivElement {
   const element = document.createElement('div');
   element.className = `vialy-marker vialy-marker--${kind}`;
@@ -538,6 +568,7 @@ export default function MapCanvas({
   routes,
   selectedRouteId,
   selectedRoadId,
+  focusRoadId,
   origin,
   destination,
   onRoadsLoaded,
@@ -553,6 +584,7 @@ export default function MapCanvas({
   const fetchStartedRef = useRef(false);
   const camerasFetchStartedRef = useRef(false);
   const popupRef = useRef<Popup | null>(null);
+  const lastFocusedRoadIdRef = useRef<string | null>(null);
   const markersRef = useRef<{ origin: Marker | null; destination: Marker | null }>({
     origin: null,
     destination: null,
@@ -567,6 +599,7 @@ export default function MapCanvas({
     routes,
     selectedRouteId,
     selectedRoadId,
+    focusRoadId,
     origin,
     destination,
     onRoadsLoaded,
@@ -585,6 +618,7 @@ export default function MapCanvas({
       routes,
       selectedRouteId,
       selectedRoadId,
+      focusRoadId,
       origin,
       destination,
       onRoadsLoaded,
@@ -756,7 +790,17 @@ export default function MapCanvas({
         const selectedRoute = current.routes.find(
           (route) => route.id === current.selectedRouteId,
         );
-        if (selectedRoute) fitMapToRoute(map, selectedRoute);
+        if (selectedRoute) {
+          fitMapToRoute(map, selectedRoute);
+        } else if (current.focusRoadId) {
+          const focusedRoad = current.roads?.features.find(
+            (feature) => feature.properties.id === current.focusRoadId,
+          );
+          if (focusedRoad) {
+            lastFocusedRoadIdRef.current = current.focusRoadId;
+            flyToRoad(map, focusedRoad);
+          }
+        }
       });
 
       // Клік по трасі: знаходимо актуальний запис у стані застосунку та відкриваємо картку.
@@ -886,6 +930,7 @@ export default function MapCanvas({
 
       popupRef.current?.remove();
       popupRef.current = null;
+      lastFocusedRoadIdRef.current = null;
 
       const markers = markersRef.current;
       markers.origin?.remove();
@@ -947,6 +992,19 @@ export default function MapCanvas({
   useEffect(() => {
     syncMarkers();
   }, [origin, destination, syncMarkers]);
+
+  // Переліт до ділянки з посилання ?road={id}, щойно відомі і геометрія, і карта.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current || !focusRoadId || !roads) return;
+    if (lastFocusedRoadIdRef.current === focusRoadId) return;
+
+    const road = roads.features.find((feature) => feature.properties.id === focusRoadId);
+    if (!road) return;
+
+    lastFocusedRoadIdRef.current = focusRoadId;
+    flyToRoad(map, road);
+  }, [focusRoadId, roads]);
 
   // Підганяємо камеру під новий обраний маршрут. Перерахування метрик
   // (наприклад, після нового відгуку) не повинно рухати карту.

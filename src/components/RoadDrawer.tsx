@@ -18,6 +18,7 @@ import {
   PartyPopper,
   RefreshCw,
   Ruler,
+  Share2,
   Star,
   ThumbsUp,
   Trophy,
@@ -96,6 +97,35 @@ function formatReportDate(value: string): string {
   return REPORT_DATE_FORMATTER.format(date);
 }
 
+/** Копіює текст у буфер; за відсутності Clipboard API використовує запасний спосіб. */
+async function copyTextToClipboard(value: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // Доступ до буфера міг бути заборонений — пробуємо запасний варіант нижче.
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = value;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Картка обраної ділянки: поточний рейтинг, розширена форма відгуку
  * (зірки, теги, коментар) та останні відгуки водіїв із Supabase.
@@ -135,7 +165,12 @@ export default function RoadDrawer({
   );
   const [votingReportId, setVotingReportId] = useState<number | null>(null);
   const [helpfulError, setHelpfulError] = useState<string | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<{
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const awardRef = useRef<HTMLDivElement | null>(null);
+  const shareTimerRef = useRef<number | null>(null);
 
   const savedNickname =
     profileNickname && profileNickname !== DEFAULT_NICKNAME ? profileNickname : '';
@@ -156,6 +191,9 @@ export default function RoadDrawer({
     return () => {
       if (resetTimerRef.current !== null) {
         window.clearTimeout(resetTimerRef.current);
+      }
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
       }
     };
   }, []);
@@ -321,6 +359,54 @@ export default function RoadDrawer({
     }
   }
 
+  function scheduleShareReset(): void {
+    if (shareTimerRef.current !== null) {
+      window.clearTimeout(shareTimerRef.current);
+    }
+    shareTimerRef.current = window.setTimeout(() => {
+      setShareFeedback(null);
+      shareTimerRef.current = null;
+    }, 4000);
+  }
+
+  async function handleShare(): Promise<void> {
+    const shareUrl = `${window.location.origin}/?road=${encodeURIComponent(roadId)}`;
+    const title = `Стан траси ${properties.ref} (${properties.name}) | Vialy UA`;
+    const text = `Оцінка ${properties.rating.toFixed(1)}/5 — ${properties.name}`;
+
+    setShareFeedback(null);
+
+    // navigator.share залишаємо для смартфонів і планшетів; на десктопі
+    // надійніше одразу копіювати посилання в буфер обміну.
+    const isMobileDevice =
+      window.matchMedia('(pointer: coarse)').matches ||
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+    if (isMobileDevice && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text, url: shareUrl });
+        setShareFeedback({ kind: 'success', message: 'Посилання на ділянку надіслано!' });
+        scheduleShareReset();
+        return;
+      } catch (error: unknown) {
+        // Користувач закрив системне вікно «Поділитися» — нічого не показуємо.
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        // Інша помилка — пробуємо скопіювати посилання.
+      }
+    }
+
+    const copied = await copyTextToClipboard(shareUrl);
+    if (copied) {
+      setShareFeedback({ kind: 'success', message: 'Посилання на ділянку скопійовано!' });
+    } else {
+      setShareFeedback({
+        kind: 'error',
+        message: `Не вдалося скопіювати посилання. Скопіюйте вручну: ${shareUrl}`,
+      });
+    }
+    scheduleShareReset();
+  }
+
   async function handleHelpfulVote(report: RoadReport): Promise<void> {
     if (!deviceId || !supabaseStatus.configured || votingReportId !== null) return;
     if (votedIds.has(report.id)) return;
@@ -440,6 +526,36 @@ export default function RoadDrawer({
               <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
               <span className="truncate">{properties.region}</span>
             </span>
+          </div>
+        </div>
+
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={() => void handleShare()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          >
+            <Share2 className="h-4 w-4" aria-hidden="true" />
+            Поділитися ділянкою
+          </button>
+          <div aria-live="polite">
+            {shareFeedback && (
+              <p
+                role={shareFeedback.kind === 'error' ? 'alert' : 'status'}
+                className={`mt-2 flex items-start gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-medium leading-relaxed ${
+                  shareFeedback.kind === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {shareFeedback.kind === 'error' ? (
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="break-all">{shareFeedback.message}</span>
+              </p>
+            )}
           </div>
         </div>
 

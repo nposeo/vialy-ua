@@ -1,567 +1,116 @@
-'use client';
+import { Suspense } from 'react';
+import type { Metadata } from 'next';
+import { connection } from 'next/server';
+import HomeClient from '@/components/HomeClient';
+import { getRoadPreview } from '@/services/roadPreviewService';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
-import InstallPwaBanner from '@/components/InstallPwaBanner';
-import LeaderboardModal from '@/components/LeaderboardModal';
-import MapCanvas from '@/components/MapCanvas';
-import MapLegend from '@/components/MapLegend';
-import RoadDrawer from '@/components/RoadDrawer';
-import SearchPanel from '@/components/SearchPanel';
-import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
-import { supabaseStatus } from '@/lib/supabase';
-import { normalizeCameras } from '@/services/camerasService';
-import {
-  getOrCreateDeviceId,
-  getOrCreateDriverProfile,
-  updateDriverNickname,
-} from '@/services/gamificationService';
-import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
-import {
-  buildRouteAlternatives,
-  pickBestRoute,
-  recalculateRouteMetrics,
-} from '@/services/routingService';
-import type { CamerasData } from '@/types/camera';
-import type { DriverProfile } from '@/types/gamification';
-import type {
-  GeocodingResult,
-  RoadFeature,
-  RoadProperties,
-  RoadRatingRecord,
-  RoadsData,
-  ReportTag,
-  RouteAlternative,
-  RouteMode,
-} from '@/types/road';
+const DEFAULT_TITLE = 'Vialy UA — карта якості доріг України та розумний маршрутизатор';
+const DEFAULT_DESCRIPTION =
+  'Інтерактивна карта стану покриття автомобільних доріг України: оцінки водіїв, режими «Швидкий» і «Комфорт» та маршрути в обхід розбитих ділянок.';
+const DEFAULT_OG_ALT = 'Vialy UA — карта якості доріг України';
 
-const ROUTING_ERROR_MESSAGE =
-  'Не вдалося побудувати маршрут. Перевірте з’єднання з інтернетом або спробуйте ще раз.';
-const ROADS_FORMAT_ERROR = 'Файл /roads.geojson порожній або має некоректний формат';
-const RATINGS_LOAD_ERROR =
-  'Не вдалося завантажити оцінки з бази даних. Показано демонстраційні оцінки.';
+type PageProps = {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+};
 
-type RatingsStatus = 'loading' | 'ready' | 'error';
-
-/** Перевіряє та нормалізує GeoJSON перед використанням у застосунку. */
-function normalizeRoads(data: unknown): RoadsData | null {
-  if (!data || typeof data !== 'object') return null;
-
-  const collection = data as { type?: unknown; features?: unknown };
-  if (collection.type !== 'FeatureCollection' || !Array.isArray(collection.features)) {
-    return null;
+function extractRoadId(value: string | string[] | undefined): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
   }
-
-  const features: RoadFeature[] = [];
-
-  collection.features.forEach((raw: unknown, index: number) => {
-    if (!raw || typeof raw !== 'object') return;
-
-    const candidate = raw as {
-      id?: string | number;
-      geometry?: { type?: string; coordinates?: unknown };
-      properties?: Partial<Record<keyof RoadProperties, unknown>> | null;
-    };
-    const geometry = candidate.geometry;
-
-    if (
-      geometry?.type !== 'LineString' ||
-      !Array.isArray(geometry.coordinates) ||
-      geometry.coordinates.length < 2
-    ) {
-      return;
-    }
-
-    const props = candidate.properties ?? {};
-    const ratingRaw = Number(props.rating);
-    const countRaw = Number(props.ratingsCount);
-    const id = String(candidate.id ?? props.id ?? `road-${index}`);
-
-    features.push({
-      type: 'Feature',
-      id,
-      geometry: geometry as unknown as RoadFeature['geometry'],
-      properties: {
-        id,
-        ref: typeof props.ref === 'string' && props.ref.trim() ? props.ref.trim() : 'Без номера',
-        name:
-          typeof props.name === 'string' && props.name.trim() ? props.name.trim() : 'Ділянка дороги',
-        region:
-          typeof props.region === 'string' && props.region.trim() ? props.region.trim() : 'Україна',
-        rating: Number.isFinite(ratingRaw) ? Math.min(5, Math.max(1, ratingRaw)) : 3,
-        ratingsCount: Number.isFinite(countRaw) && countRaw > 0 ? Math.floor(countRaw) : 0,
-      },
-    });
-  });
-
-  if (features.length === 0) return null;
-  return { type: 'FeatureCollection', features };
+  if (Array.isArray(value)) {
+    const first = value.find((item) => typeof item === 'string' && item.trim().length > 0);
+    return first ? first.trim() : null;
+  }
+  return null;
 }
 
-export default function HomePage() {
-  const [baseRoads, setBaseRoads] = useState<RoadsData | null>(null);
-  const [roadsError, setRoadsError] = useState<string | null>(null);
-
-  const [remoteRatings, setRemoteRatings] = useState<ReadonlyMap<string, RoadRatingRecord>>(
-    () => new Map(),
-  );
-  const [localRatings, setLocalRatings] = useState<ReadonlyMap<string, RoadRatingRecord>>(
-    () => new Map(),
-  );
-  const [ratingsStatus, setRatingsStatus] = useState<RatingsStatus>(
-    supabaseStatus.configured ? 'loading' : 'error',
-  );
-  const [ratingsError, setRatingsError] = useState<string | null>(
-    supabaseStatus.configured ? null : (supabaseStatus.message ?? RATINGS_LOAD_ERROR),
-  );
-  const [ratingsRetryToken, setRatingsRetryToken] = useState(0);
-
-  const [origin, setOrigin] = useState<GeocodingResult | null>(null);
-  const [destination, setDestination] = useState<GeocodingResult | null>(null);
-  const [originQuery, setOriginQuery] = useState('');
-  const [destinationQuery, setDestinationQuery] = useState('');
-
-  const [mode, setMode] = useState<RouteMode>('fast');
-  const [routes, setRoutes] = useState<RouteAlternative[]>([]);
-  const [isRouting, setIsRouting] = useState(false);
-  const [routingError, setRoutingError] = useState<string | null>(null);
-  const [retryToken, setRetryToken] = useState(0);
-
-  const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
-  const [installBannerVisible, setInstallBannerVisible] = useState(false);
-
-  const [cameras, setCameras] = useState<CamerasData | null>(null);
-  const [showCameras, setShowCameras] = useState(true);
-
-  // Гейміфікація: анонімний device_id у localStorage, профіль водія та модалка лідерів.
-  // device_id читається лише в браузері й не впливає на серверну розмітку.
-  const [deviceId] = useState<string | null>(() =>
-    typeof window === 'undefined' ? null : getOrCreateDeviceId(),
-  );
-  const [profile, setProfile] = useState<DriverProfile | null>(null);
-  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
-
-  // Актуальні оцінки з бази перекривають демонстраційні з roads.geojson,
-  // а оцінки, надіслані в цій сесії, мають найвищий пріоритет.
-  const roads = useMemo<RoadsData | null>(() => {
-    if (!baseRoads) return null;
-    if (remoteRatings.size === 0 && localRatings.size === 0) return baseRoads;
-
-    let changed = false;
-    const features = baseRoads.features.map((feature) => {
-      const rating =
-        localRatings.get(feature.properties.id) ?? remoteRatings.get(feature.properties.id);
-      if (!rating) return feature;
-
-      if (
-        feature.properties.rating === rating.rating &&
-        feature.properties.ratingsCount === rating.reportsCount
-      ) {
-        return feature;
-      }
-
-      changed = true;
-      return {
-        ...feature,
-        properties: {
-          ...feature.properties,
-          rating: rating.rating,
-          ratingsCount: rating.reportsCount,
+function defaultMetadata(): Metadata {
+  return {
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    openGraph: {
+      title: DEFAULT_TITLE,
+      description: DEFAULT_DESCRIPTION,
+      type: 'website',
+      locale: 'uk_UA',
+      siteName: 'Vialy UA',
+      images: [
+        {
+          url: '/api/og',
+          width: 1200,
+          height: 630,
+          alt: DEFAULT_OG_ALT,
         },
-      };
-    });
-
-    return changed ? { ...baseRoads, features } : baseRoads;
-  }, [baseRoads, localRatings, remoteRatings]);
-
-  const roadsRef = useRef<RoadsData | null>(null);
-  useEffect(() => {
-    roadsRef.current = roads;
-  }, [roads]);
-
-  const routesRef = useRef<RouteAlternative[]>([]);
-  useEffect(() => {
-    routesRef.current = routes;
-  }, [routes]);
-
-  const camerasRef = useRef<CamerasData | null>(null);
-  useEffect(() => {
-    camerasRef.current = cameras;
-  }, [cameras]);
-
-  // Анонімний профіль водія: device_id генерується в localStorage при першому вході,
-  // а бали й ранг підтягуються з Supabase (якщо база налаштована).
-  useEffect(() => {
-    if (!supabaseStatus.configured || !deviceId) return;
-
-    let active = true;
-    getOrCreateDriverProfile(deviceId)
-      .then((loadedProfile) => {
-        if (active) setProfile(loadedProfile);
-      })
-      .catch(() => {
-        // Профіль довантажиться пізніше (у картці відгуку чи в рейтингу) — застосунок працює далі.
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [deviceId]);
-
-  // Оцінки із Supabase завантажуються паралельно з геометрією трас у MapCanvas.
-  useEffect(() => {
-    if (!supabaseStatus.configured) return;
-
-    let active = true;
-
-    fetchRoadRatings()
-      .then((ratings) => {
-        if (!active) return;
-        setRemoteRatings(ratings);
-        setRatingsStatus('ready');
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setRatingsStatus('error');
-        setRatingsError(error instanceof Error ? error.message : RATINGS_LOAD_ERROR);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [ratingsRetryToken]);
-
-  const hasRoads = roads !== null;
-  // Маршрути будуємо лише після того, як стали відомі актуальні оцінки
-  // (або якщо база недоступна — тоді використовуємо демонстраційні дані).
-  const isDataReady = hasRoads && ratingsStatus !== 'loading';
-
-  // Побудова маршрутів: перезапускається при зміні точок, готовності даних або повторі.
-  // Оновлення рейтингу не запускає повторний запит до OSRM — метрики перераховуються нижче.
-  useEffect(() => {
-    if (!origin || !destination || !isDataReady) return;
-
-    const currentRoads = roadsRef.current;
-    if (!currentRoads || currentRoads.features.length === 0) return;
-
-    const controller = new AbortController();
-    let active = true;
-
-    async function loadRoutes(): Promise<void> {
-      setIsRouting(true);
-      setRoutingError(null);
-      try {
-        const alternatives = await buildRouteAlternatives(
-          origin as GeocodingResult,
-          destination as GeocodingResult,
-          currentRoads?.features ?? [],
-          camerasRef.current?.features ?? [],
-          controller.signal,
-        );
-        if (!active) return;
-        setRoutes(alternatives);
-      } catch (error: unknown) {
-        if (!active) return;
-        const isAbort = error instanceof DOMException && error.name === 'AbortError';
-        setRoutes([]);
-        setRoutingError(isAbort ? null : ROUTING_ERROR_MESSAGE);
-      } finally {
-        if (active) setIsRouting(false);
-      }
-    }
-
-    void loadRoutes();
-
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [origin, destination, isDataReady, retryToken]);
-
-  // Свіжі оцінки з бази (або щойно надісланий відгук) одразу впливають на
-  // метрики вже побудованих маршрутів, зокрема на вибір режиму «Комфорт».
-  useEffect(() => {
-    if (!roads) return;
-
-    const currentRoutes = routesRef.current;
-    if (currentRoutes.length === 0) return;
-
-    setRoutes(
-      recalculateRouteMetrics(currentRoutes, roads.features, cameras?.features ?? []),
-    );
-  }, [roads, cameras]);
-
-  const selectedRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
-  const selectedRouteId = selectedRoute?.id ?? null;
-
-  // Камери, що лежать на активному маршруті, підсвічуються на карті.
-  const highlightedCameraIds = useMemo<ReadonlySet<string>>(
-    () => new Set(selectedRoute?.cameras.map((camera) => camera.id) ?? []),
-    [selectedRoute],
-  );
-
-  const selectedRoad = useMemo(
-    () => roads?.features.find((feature) => feature.properties.id === selectedRoadId) ?? null,
-    [roads, selectedRoadId],
-  );
-
-  const handleRoadsLoaded = useCallback((data: RoadsData) => {
-    const normalized = normalizeRoads(data);
-    if (!normalized) {
-      setRoadsError(ROADS_FORMAT_ERROR);
-      return;
-    }
-    setBaseRoads(normalized);
-    setRoadsError(null);
-  }, []);
-
-  const handleRoadsError = useCallback((message: string) => {
-    setRoadsError(message);
-  }, []);
-
-  const handleCamerasLoaded = useCallback((data: unknown) => {
-    const normalized = normalizeCameras(data);
-    if (!normalized) {
-      console.error('Файл /cameras.geojson має некоректний формат');
-      return;
-    }
-    setCameras(normalized);
-  }, []);
-
-  const clearRouteState = useCallback(() => {
-    setRoutes([]);
-    setRoutingError(null);
-    setIsRouting(false);
-  }, []);
-
-  const handleOriginChange = useCallback(
-    (point: GeocodingResult | null) => {
-      setOrigin(point);
-      if (!point) clearRouteState();
+      ],
     },
-    [clearRouteState],
-  );
-
-  const handleDestinationChange = useCallback(
-    (point: GeocodingResult | null) => {
-      setDestination(point);
-      if (!point) clearRouteState();
+    twitter: {
+      card: 'summary_large_image',
+      title: DEFAULT_TITLE,
+      description: DEFAULT_DESCRIPTION,
+      images: ['/api/og'],
     },
-    [clearRouteState],
-  );
+  };
+}
 
-  const handleSwap = useCallback(() => {
-    setOriginQuery(destinationQuery);
-    setDestinationQuery(originQuery);
-    setOrigin(destination);
-    setDestination(origin);
-  }, [destination, destinationQuery, origin, originQuery]);
+export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
+  const params = await searchParams;
+  const roadId = extractRoadId(params.road);
 
-  const handleResetRoute = useCallback(() => {
-    setOrigin(null);
-    setDestination(null);
-    setOriginQuery('');
-    setDestinationQuery('');
-    setRetryToken(0);
-    clearRouteState();
-  }, [clearRouteState]);
+  if (!roadId) return defaultMetadata();
 
-  const handleRetry = useCallback(() => {
-    setRetryToken((value) => value + 1);
-  }, []);
+  const road = await getRoadPreview(roadId);
+  if (!road) return defaultMetadata();
 
-  const handleRetryRatings = useCallback(() => {
-    if (!supabaseStatus.configured) return;
-    setRatingsStatus('loading');
-    setRatingsError(null);
-    setRatingsRetryToken((value) => value + 1);
-  }, []);
+  const ratingText = road.rating.toFixed(1);
+  const title = `Стан траси ${road.ref} (${road.name}) — Оцінка ${ratingText}/5 | Vialy UA`;
+  const description = `Актуальний стан покриття за відгуками водіїв (${road.reportsCount} оцінок). Перевірте ями та камери перед поїздкою.`;
+  const ogImage = `/api/og?road=${encodeURIComponent(road.id)}`;
+  const ogAlt = `Стан траси ${road.ref} — оцінка ${ratingText}/5`;
 
-  const handleRoadSelect = useCallback((road: RoadFeature) => {
-    setSelectedRoadId(road.properties.id);
-  }, []);
-
-  const handleRoadClose = useCallback(() => {
-    setSelectedRoadId(null);
-  }, []);
-
-  const handleBackgroundClick = useCallback(() => {
-    setSelectedRoadId(null);
-  }, []);
-
-  // Відгук зберігається в Supabase; після успіху оцінка одразу потрапляє
-  // в локальний стан і перефарбовує лінію, а метрики маршрутів перераховуються.
-  // Водночас нараховуються бали, і оновлений профіль одразу оновлює ранг у UI.
-  const handleSubmitReport = useCallback(
-    async (
-      roadId: string,
-      input: { rating: number; tags: ReportTag[]; comment: string },
-    ) => {
-      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
-      const result = await submitRoadReport({
-        roadId,
-        rating: input.rating,
-        tags: input.tags,
-        comment: input.comment,
-        deviceId: currentDeviceId,
-      });
-
-      setLocalRatings((previous) => {
-        const next = new Map(previous);
-        next.set(roadId, {
-          roadId,
-          rating: result.rating,
-          reportsCount: result.reportsCount,
-        });
-        return next;
-      });
-
-      if (result.driver) {
-        setProfile(result.driver);
-      }
-
-      return result;
+  return {
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      type: 'website',
+      locale: 'uk_UA',
+      siteName: 'Vialy UA',
+      images: [
+        {
+          url: ogImage,
+          width: 1200,
+          height: 630,
+          alt: ogAlt,
+        },
+      ],
     },
-    [deviceId],
-  );
-
-  const handleSaveNickname = useCallback(
-    async (nickname: string): Promise<DriverProfile> => {
-      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
-      const updated = await updateDriverNickname(currentDeviceId, nickname);
-      setProfile(updated);
-      return updated;
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+      images: [ogImage],
     },
-    [deviceId],
-  );
+  };
+}
 
-  const handleProfileChange = useCallback((updated: DriverProfile) => {
-    setProfile(updated);
-  }, []);
+/**
+ * Маркер динамічності для Cache Components: метадані вище читають searchParams,
+ * тому сторінка має динамічний сегмент у Suspense-межі.
+ */
+async function DynamicMarker() {
+  await connection();
+  return null;
+}
 
-  const handleOpenLeaderboard = useCallback(() => {
-    setLeaderboardOpen(true);
-  }, []);
-
-  const handleCloseLeaderboard = useCallback(() => {
-    setLeaderboardOpen(false);
-  }, []);
-
+export default function Page() {
   return (
-    <main
-      className="relative h-screen w-screen overflow-hidden bg-slate-200 supports-[height:100dvh]:h-[100dvh]"
-      data-drawer-open={selectedRoad ? 'true' : 'false'}
-      data-install-banner={installBannerVisible ? 'true' : 'false'}
-    >
-      <MapCanvas
-        roads={roads}
-        cameras={cameras}
-        showCameras={showCameras}
-        highlightedCameraIds={highlightedCameraIds}
-        routes={routes}
-        selectedRouteId={selectedRouteId}
-        selectedRoadId={selectedRoadId}
-        origin={origin}
-        destination={destination}
-        onRoadsLoaded={handleRoadsLoaded}
-        onRoadsError={handleRoadsError}
-        onCamerasLoaded={handleCamerasLoaded}
-        onRoadSelect={handleRoadSelect}
-        onBackgroundClick={handleBackgroundClick}
-      />
-
-      <SearchPanel
-        origin={origin}
-        destination={destination}
-        originQuery={originQuery}
-        destinationQuery={destinationQuery}
-        onOriginQueryChange={setOriginQuery}
-        onDestinationQueryChange={setDestinationQuery}
-        onOriginChange={handleOriginChange}
-        onDestinationChange={handleDestinationChange}
-        onSwap={handleSwap}
-        onReset={handleResetRoute}
-        onRetry={handleRetry}
-        mode={mode}
-        onModeChange={setMode}
-        routes={routes}
-        selectedRoute={selectedRoute}
-        isRouting={isRouting}
-        routingError={routingError}
-        onOpenLeaderboard={handleOpenLeaderboard}
-      />
-
-      <button
-        type="button"
-        onClick={handleOpenLeaderboard}
-        aria-label="Відкрити топ водіїв тижня"
-        title="Топ водіїв тижня"
-        className="vialy-leaderboard-button pointer-events-auto absolute right-5 top-5 z-20 hidden items-center gap-2 rounded-full border border-amber-200/80 bg-white/95 px-3.5 py-2 text-xs font-bold text-slate-800 shadow-[0_12px_35px_-10px_rgba(15,23,42,0.3)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 md:inline-flex"
-      >
-        <span aria-hidden="true" className="text-base leading-none">
-          🏆
-        </span>
-        Топ тижня
-      </button>
-
-      <div
-        className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${
-          selectedRoad ? 'hidden md:block' : ''
-        }`}
-      >
-        <MapLegend
-          showRoutes={routes.length > 0}
-          showCameras={showCameras}
-          onToggleCameras={setShowCameras}
-          ratingsWarning={ratingsError}
-          onRetryRatings={supabaseStatus.configured ? handleRetryRatings : undefined}
-        />
-      </div>
-
-      {!roads && !roadsError && (
-        <div
-          role="status"
-          className="pointer-events-none absolute left-1/2 top-5 z-10 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-4 py-2 text-xs font-medium text-slate-600 shadow-lg backdrop-blur lg:flex"
-        >
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" aria-hidden="true" />
-          Завантажуємо дороги України…
-        </div>
-      )}
-
-      {roadsError && (
-        <div
-          role="alert"
-          className="absolute left-1/2 top-3 z-40 flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 items-start gap-2 rounded-xl border border-red-200 bg-white px-3.5 py-2.5 text-xs font-medium text-red-700 shadow-xl md:top-5"
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{roadsError}</span>
-        </div>
-      )}
-
-      {selectedRoad && (
-        <RoadDrawer
-          key={selectedRoad.properties.id}
-          road={selectedRoad}
-          profile={profile}
-          deviceId={deviceId}
-          onClose={handleRoadClose}
-          onSubmit={handleSubmitReport}
-          onSaveNickname={handleSaveNickname}
-          onOpenLeaderboard={handleOpenLeaderboard}
-        />
-      )}
-
-      {leaderboardOpen && (
-        <LeaderboardModal
-          deviceId={deviceId}
-          profile={profile}
-          onClose={handleCloseLeaderboard}
-          onProfileChange={handleProfileChange}
-        />
-      )}
-
-      <InstallPwaBanner onVisibilityChange={setInstallBannerVisible} />
-      <ServiceWorkerRegistrar />
-    </main>
+    <>
+      <HomeClient />
+      <Suspense fallback={null}>
+        <DynamicMarker />
+      </Suspense>
+    </>
   );
 }

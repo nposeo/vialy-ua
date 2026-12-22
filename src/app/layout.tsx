@@ -3,7 +3,22 @@ import type { ReactNode } from 'react';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './globals.css';
 
+function resolveMetadataBase(): URL {
+  const explicit = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim();
+  if (explicit) {
+    try {
+      return new URL(explicit);
+    } catch {
+      // Некоректна адреса — використаємо локальний fallback.
+    }
+  }
+  const vercel = (process.env.VERCEL_URL ?? '').trim();
+  if (vercel) return new URL(`https://${vercel}`);
+  return new URL('http://localhost:3000');
+}
+
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   title: 'Vialy UA — карта якості доріг України та розумний маршрутизатор',
   description:
     'Інтерактивна карта стану покриття автомобільних доріг України: оцінки водіїв, режими «Швидкий» і «Комфорт» та маршрути в обхід розбитих ділянок.',
