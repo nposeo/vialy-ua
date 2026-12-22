@@ -185,16 +185,18 @@ declare
   v_week date := (date_trunc('week', now() at time zone 'Europe/Kyiv'))::date;
   v_profile public.driver_profiles;
 begin
+  -- Вставляємо атомарно: два одночасні перші запити з одного пристрою
+  -- не призведуть до помилки дублювання первинного ключа.
+  insert into public.driver_profiles (device_id, week_start)
+  values (v_device_id, v_week)
+  on conflict (device_id) do nothing;
+
   select * into v_profile
     from public.driver_profiles
     where device_id = v_device_id
     for update;
 
-  if not found then
-    insert into public.driver_profiles (device_id, week_start)
-    values (v_device_id, v_week)
-    returning * into v_profile;
-  elsif v_profile.week_start < v_week then
+  if v_profile.week_start < v_week then
     update public.driver_profiles
       set weekly_points = 0,
           week_start = v_week,

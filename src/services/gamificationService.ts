@@ -214,8 +214,10 @@ function extractJsonObject(data: unknown): DriverProfileRow | null {
   return data && typeof data === 'object' ? (data as DriverProfileRow) : null;
 }
 
-/** Завантажує профіль водія за device_id (створює запис у базі за потреби). */
-export async function getOrCreateDriverProfile(deviceId: string): Promise<DriverProfile> {
+/** Запити профілю в польоті: прибирає дублювання (StrictMode, модалка + сторінка). */
+const inFlightProfileRequests = new Map<string, Promise<DriverProfile>>();
+
+async function requestDriverProfile(deviceId: string): Promise<DriverProfile> {
   const client = getSupabaseClient();
 
   const { data, error } = await client
@@ -232,6 +234,21 @@ export async function getOrCreateDriverProfile(deviceId: string): Promise<Driver
   }
 
   return profile;
+}
+
+/** Завантажує профіль водія за device_id (створює запис у базі за потреби). */
+export function getOrCreateDriverProfile(deviceId: string): Promise<DriverProfile> {
+  const existing = inFlightProfileRequests.get(deviceId);
+  if (existing) return existing;
+
+  const request = requestDriverProfile(deviceId).finally(() => {
+    if (inFlightProfileRequests.get(deviceId) === request) {
+      inFlightProfileRequests.delete(deviceId);
+    }
+  });
+
+  inFlightProfileRequests.set(deviceId, request);
+  return request;
 }
 
 /** Зберігає позивний водія та повертає оновлений профіль. */

@@ -310,6 +310,8 @@ export default function RoadDrawer({
       const updated = await onSaveNickname(validation.value);
       setNicknameDraft(updated.nickname);
       setNicknameSaved(true);
+      // Підтягуємо свіжі відгуки, щоб у списку одразу оновився позивний автора.
+      refreshReports();
     } catch (error: unknown) {
       setNicknameError(
         error instanceof Error ? error.message : 'Не вдалося зберегти позивний. Спробуйте ще раз.',
