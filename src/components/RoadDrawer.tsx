@@ -97,17 +97,12 @@ function formatReportDate(value: string): string {
   return REPORT_DATE_FORMATTER.format(date);
 }
 
-/** Копіює текст у буфер; за відсутності Clipboard API використовує запасний спосіб. */
-async function copyTextToClipboard(value: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-  } catch {
-    // Доступ до буфера міг бути заборонений — пробуємо запасний варіант нижче.
-  }
-
+/**
+ * Синхронно копіює текст через прихований textarea. Викликається одразу в
+ * обробнику кліку, доки діє жест користувача — це працює навіть там, де
+ * асинхронний Clipboard API відхиляє запит.
+ */
+function copyTextareaSync(value: string): boolean {
   try {
     const textarea = document.createElement('textarea');
     textarea.value = value;
@@ -116,14 +111,33 @@ async function copyTextToClipboard(value: string): Promise<boolean> {
     textarea.style.top = '0';
     textarea.style.left = '0';
     textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
     document.body.appendChild(textarea);
+    textarea.focus();
     textarea.select();
+    textarea.setSelectionRange(0, value.length);
     const copied = document.execCommand('copy');
     document.body.removeChild(textarea);
     return copied;
   } catch {
     return false;
   }
+}
+
+/** Копіює текст у буфер: спершу синхронний спосіб, потім Clipboard API. */
+async function copyTextToClipboard(value: string): Promise<boolean> {
+  if (copyTextareaSync(value)) return true;
+
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // Доступ до Clipboard API заборонено браузером або вбудованим webview.
+  }
+
+  return false;
 }
 
 /**
@@ -165,11 +179,13 @@ export default function RoadDrawer({
   );
   const [votingReportId, setVotingReportId] = useState<number | null>(null);
   const [helpfulError, setHelpfulError] = useState<string | null>(null);
-  const [shareFeedback, setShareFeedback] = useState<{
-    kind: 'success' | 'error';
-    message: string;
-  } | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<
+    | { kind: 'success'; message: string }
+    | { kind: 'manual'; message: string; url: string }
+    | null
+  >(null);
   const awardRef = useRef<HTMLDivElement | null>(null);
+  const shareInputRef = useRef<HTMLInputElement | null>(null);
   const shareTimerRef = useRef<number | null>(null);
 
   const savedNickname =
@@ -197,6 +213,16 @@ export default function RoadDrawer({
       }
     };
   }, []);
+
+  // Якщо браузер заблокував буфер обміну, одразу виділяємо посилання в полі,
+  // щоб його можна було скопіювати вручну (Ctrl+C / «Копіювати»).
+  useEffect(() => {
+    if (shareFeedback?.kind !== 'manual') return;
+    const input = shareInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [shareFeedback]);
 
   // Показуємо плашку з нагородою в полі зору після успішної відправки.
   useEffect(() => {
@@ -398,13 +424,21 @@ export default function RoadDrawer({
     const copied = await copyTextToClipboard(shareUrl);
     if (copied) {
       setShareFeedback({ kind: 'success', message: 'Посилання на ділянку скопійовано!' });
-    } else {
-      setShareFeedback({
-        kind: 'error',
-        message: `Не вдалося скопіювати посилання. Скопіюйте вручну: ${shareUrl}`,
-      });
+      scheduleShareReset();
+      return;
     }
-    scheduleShareReset();
+
+    // Буфер обміну недоступний (наприклад, у вбудованому webview) —
+    // показуємо поле з уже виділеним посиланням для ручного копіювання.
+    if (shareTimerRef.current !== null) {
+      window.clearTimeout(shareTimerRef.current);
+      shareTimerRef.current = null;
+    }
+    setShareFeedback({
+      kind: 'manual',
+      message: 'Браузер обмежив доступ до буфера обміну. Скопіюйте посилання вручну:',
+      url: shareUrl,
+    });
   }
 
   async function handleHelpfulVote(report: RoadReport): Promise<void> {
@@ -539,22 +573,41 @@ export default function RoadDrawer({
             Поділитися ділянкою
           </button>
           <div aria-live="polite">
-            {shareFeedback && (
+            {shareFeedback?.kind === 'success' && (
               <p
-                role={shareFeedback.kind === 'error' ? 'alert' : 'status'}
-                className={`mt-2 flex items-start gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-medium leading-relaxed ${
-                  shareFeedback.kind === 'error'
-                    ? 'border-red-200 bg-red-50 text-red-700'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                }`}
+                role="status"
+                className="mt-2 flex items-start gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] font-medium leading-relaxed text-emerald-700"
               >
-                {shareFeedback.kind === 'error' ? (
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                ) : (
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                )}
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="break-all">{shareFeedback.message}</span>
               </p>
+            )}
+            {shareFeedback?.kind === 'manual' && (
+              <div
+                role="status"
+                className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-medium leading-relaxed text-amber-800"
+              >
+                <p className="flex items-start gap-1.5">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{shareFeedback.message}</span>
+                </p>
+                <input
+                  ref={shareInputRef}
+                  type="text"
+                  readOnly
+                  value={shareFeedback.url}
+                  aria-label="Посилання на ділянку"
+                  onFocus={(event) => event.currentTarget.select()}
+                  className="mt-1.5 w-full rounded-md border border-amber-200 bg-white px-2 py-1.5 text-[11px] text-slate-800 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleShare()}
+                  className="mt-1.5 text-[11px] font-semibold text-amber-900 underline decoration-amber-300 underline-offset-2 transition hover:text-amber-950"
+                >
+                  Спробувати скопіювати ще раз
+                </button>
+              </div>
             )}
           </div>
         </div>
