@@ -1,6 +1,11 @@
-import { bbox, length, lineString, pointToLineDistance } from '@turf/turf';
-import type { Feature, Point } from 'geojson';
+import { bbox, length, lineString, point, pointToLineDistance } from '@turf/turf';
+import type { Feature, LineString, Point } from 'geojson';
 import type { CameraFeature, RouteCamera } from '@/types/camera';
+import {
+  ROAD_EVENT_ROUTE_RADIUS_KM,
+  isRoadEventActive,
+  type RoadEvent,
+} from '@/types/event';
 import type {
   LngLatTuple,
   MapPoint,
@@ -460,21 +465,51 @@ function findCamerasOnRoute(
   return matches;
 }
 
+/** Радіус, у межах якого подія на дорозі вважається такою, що на маршруті (100 м). */
+const EVENT_MATCH_RADIUS_KM = ROAD_EVENT_ROUTE_RADIUS_KM;
+
+/**
+ * Знаходить активні живі події в радіусі 100 м від лінії маршруту.
+ * Точна відстань перевіряється через @turf/turf `pointToLineDistance`.
+ */
+function findEventsOnRoute(
+  routeLine: Feature<LineString>,
+  events: readonly RoadEvent[],
+): RoadEvent[] {
+  if (events.length === 0) return [];
+
+  const nowMs = Date.now();
+  const matches: RoadEvent[] = [];
+
+  for (const event of events) {
+    if (!isRoadEventActive(event, nowMs)) continue;
+    const eventPoint = point([event.lng, event.lat]);
+    const distanceKm = pointToLineDistance(eventPoint, routeLine, { units: 'kilometers' });
+    if (distanceKm <= EVENT_MATCH_RADIUS_KM) {
+      matches.push(event);
+    }
+  }
+
+  return matches;
+}
+
 /**
  * Оцінює один маршрут: дискретизує лінію точками з кроком ~100 м,
  * знаходить для кожної точки оцінену трасу (через просторовий індекс і @turf/turf)
  * і накопичує середній рейтинг та штрафний час. Також збирає камери автофіксації
- * в радіусі 50 м від лінії маршруту.
+ * в радіусі 50 м від лінії маршруту та активні події в радіусі 100 м.
  */
 function evaluateRoute(
   route: OsrmRoute,
   index: RoadIndex,
   routeId: string,
   cameras: CameraFeature[],
+  events: readonly RoadEvent[] = [],
 ): RouteAlternative {
   const coordinates = route.geometry.coordinates;
   const routeLine = lineString(coordinates);
   const totalDistanceKm = length(routeLine, { units: 'kilometers' });
+  const eventsOnRoute = findEventsOnRoute(routeLine, events);
   const cumulative = buildCumulativeKm(coordinates);
   const geometricKm = cumulative[cumulative.length - 1];
 
@@ -530,6 +565,7 @@ function evaluateRoute(
     duration: route.duration,
     distance: route.distance,
     cameras: camerasOnRoute,
+    events: eventsOnRoute,
     metrics: {
       avgRating:
         ratedDistanceKm > 0 ? Math.round((weightedRating / ratedDistanceKm) * 100) / 100 : 0,
@@ -551,6 +587,7 @@ export async function buildRouteAlternatives(
   destination: MapPoint,
   roads: RoadFeature[],
   cameras: CameraFeature[] = [],
+  events: RoadEvent[] = [],
   signal?: AbortSignal,
 ): Promise<RouteAlternative[]> {
   const rawRoutes = await fetchOsrmRoutes(origin, destination, signal);
@@ -563,7 +600,7 @@ export async function buildRouteAlternatives(
   const index = buildRoadIndex(preparedRoads);
 
   return rawRoutes.map((route, routeIndex) =>
-    evaluateRoute(route, index, `route-${routeIndex}`, cameras),
+    evaluateRoute(route, index, `route-${routeIndex}`, cameras, events),
   );
 }
 
@@ -576,6 +613,7 @@ export function recalculateRouteMetrics(
   routes: RouteAlternative[],
   roads: RoadFeature[],
   cameras: CameraFeature[] = [],
+  events: RoadEvent[] = [],
 ): RouteAlternative[] {
   if (routes.length === 0) return routes;
 
@@ -597,6 +635,7 @@ export function recalculateRouteMetrics(
       index,
       route.id,
       cameras,
+      events,
     ),
   );
 }

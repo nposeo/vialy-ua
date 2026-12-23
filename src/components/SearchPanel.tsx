@@ -1,9 +1,12 @@
 'use client';
 
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type CSSProperties,
   type KeyboardEvent,
@@ -26,8 +29,19 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import FuelCalculator from '@/components/FuelCalculator';
 import { DebouncedGeocoder } from '@/services/geocodingService';
-import { formatDistance, formatDuration } from '@/services/routingService';
+import { formatDistance, formatDuration, pickBestRoute } from '@/services/routingService';
+import {
+  calculateFuelCost,
+  formatFuelCost,
+  getFuelSettingsServerSnapshot,
+  getFuelSettingsSnapshot,
+  getRouteDistanceKm,
+  saveFuelSettings,
+  subscribeFuelSettings,
+  type FuelSettings,
+} from '@/lib/fuelCalculator';
 import {
   getRatingColor,
   getRatingLabel,
@@ -35,6 +49,7 @@ import {
   type RouteAlternative,
   type RouteMode,
 } from '@/types/road';
+import { formatRouteEventsWarning } from '@/types/event';
 
 interface SearchPanelProps {
   origin: GeocodingResult | null;
@@ -388,15 +403,27 @@ function RouteSummary({
   mode,
   totalRoutes,
   onReset,
+  fastRoute,
+  fuelSettings,
+  onFuelSettingsChange,
 }: {
   route: RouteAlternative;
   mode: RouteMode;
   totalRoutes: number;
   onReset: () => void;
+  /** Найшвидший маршрут для порівняння вартості пального в режимі «Комфорт». */
+  fastRoute: RouteAlternative | null;
+  fuelSettings: FuelSettings;
+  onFuelSettingsChange: (settings: FuelSettings) => void;
 }) {
   const [camerasOpen, setCamerasOpen] = useState(false);
   const { metrics } = route;
   const routeCameras = route.cameras ?? [];
+  const routeEvents = route.events ?? [];
+  const eventsWarning = formatRouteEventsWarning(routeEvents);
+  const distanceKm = getRouteDistanceKm(route);
+  const fastDistanceKm = fastRoute ? getRouteDistanceKm(fastRoute) : null;
+  const fuelCost = calculateFuelCost(distanceKm, fuelSettings);
   const hasRating = metrics.ratedDistanceKm > 0;
   const ratingColor = hasRating ? getRatingColor(metrics.avgRating) : '#94a3b8';
   const coveragePercent = Math.round(metrics.coverage * 100);
@@ -430,6 +457,23 @@ function RouteSummary({
         />
       </div>
 
+      <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-[11px] font-medium text-slate-600">
+        <span>{formatDuration(route.duration)}</span>
+        <span aria-hidden="true">•</span>
+        <span>{formatDistance(route.distance)}</span>
+        <span aria-hidden="true">•</span>
+        <span className="font-bold text-emerald-700">{formatFuelCost(fuelCost)}</span>
+      </p>
+
+      {eventsWarning && (
+        <div
+          role="alert"
+          className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-semibold leading-snug text-amber-800"
+        >
+          {eventsWarning}
+        </div>
+      )}
+
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
         <span className="inline-flex items-center gap-1.5">
           <span
@@ -449,6 +493,14 @@ function RouteSummary({
           {hiddenRefsCount > 0 ? ` +${hiddenRefsCount}` : ''}
         </p>
       )}
+
+      <FuelCalculator
+        distanceKm={distanceKm}
+        fastDistanceKm={fastDistanceKm}
+        mode={mode}
+        settings={fuelSettings}
+        onSettingsChange={onFuelSettingsChange}
+      />
 
       {routeCameras.length > 0 && (
         <div className="mt-2.5 border-t border-slate-200/80 pt-2.5">
@@ -556,6 +608,20 @@ export default function SearchPanel({
   onOpenLeaderboard,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
+
+  // Пальне: налаштування з localStorage; під час гідрації використовуємо
+  // дефолтний знімок, а після монтування useSyncExternalStore віддає збережений.
+  const fuelSettings = useSyncExternalStore(
+    subscribeFuelSettings,
+    getFuelSettingsSnapshot,
+    getFuelSettingsServerSnapshot,
+  );
+
+  const handleFuelSettingsChange = useCallback((next: FuelSettings) => {
+    saveFuelSettings(next);
+  }, []);
+
+  const fastRoute = useMemo(() => pickBestRoute(routes, 'fast'), [routes]);
 
   return (
     <section
@@ -694,6 +760,9 @@ export default function SearchPanel({
             mode={mode}
             totalRoutes={routes.length}
             onReset={onReset}
+            fastRoute={fastRoute}
+            fuelSettings={fuelSettings}
+            onFuelSettingsChange={handleFuelSettingsChange}
           />
         )}
 

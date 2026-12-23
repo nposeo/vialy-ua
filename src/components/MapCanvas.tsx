@@ -12,6 +12,12 @@ import type {
 } from 'maplibre-gl';
 import type { CamerasData } from '@/types/camera';
 import {
+  getRoadEventTypeMeta,
+  isRoadEventActive,
+  type RoadEvent,
+  type RoadEventVote,
+} from '@/types/event';
+import {
   RATING_COLORS,
   type LngLatTuple,
   type MapPoint,
@@ -36,6 +42,12 @@ interface MapCanvasProps {
   focusRoadId: string | null;
   origin: MapPoint | null;
   destination: MapPoint | null;
+  /** Активні живі події на дорогах (етап 7). */
+  roadEvents: RoadEvent[];
+  /** Голос за подію: «Актуально» або «Вже чисто». Повертає оновлену подію або null, якщо її приховано. */
+  onVoteRoadEvent: (eventId: number, vote: RoadEventVote) => Promise<RoadEvent | null>;
+  /** Повідомляє батьківському компоненту актуальний центр карти (для вибору точки без GPS). */
+  onMapCenterChange?: (center: MapPoint) => void;
   onRoadsLoaded: (data: RoadsData) => void;
   onRoadsError: (message: string) => void;
   onCamerasLoaded: (data: unknown) => void;
@@ -661,6 +673,123 @@ function createCameraPopupContent(payload: CameraPopupPayload): HTMLDivElement {
   return root;
 }
 
+/** Маркер живої події: яскрава кругла кнопка з емодзі типу. */
+function createEventMarkerElement(event: RoadEvent): HTMLButtonElement {
+  const meta = getRoadEventTypeMeta(event.type);
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.className = `vialy-event-marker vialy-event-marker--${event.type}`;
+  element.title = meta.label;
+  element.setAttribute(
+    'aria-label',
+    `Подія на дорозі: ${meta.label}${event.comment ? ` — ${event.comment}` : ''}`,
+  );
+
+  const emoji = document.createElement('span');
+  emoji.className = 'vialy-event-marker__emoji';
+  emoji.setAttribute('aria-hidden', 'true');
+  emoji.textContent = meta.emoji;
+  element.appendChild(emoji);
+
+  return element;
+}
+
+function formatEventAddedAgo(createdAt: string): string {
+  const createdMs = new Date(createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return 'щойно';
+  const minutes = Math.max(0, Math.floor((Date.now() - createdMs) / 60_000));
+  return minutes === 0 ? 'щойно' : `${minutes} хв тому`;
+}
+
+function formatEventRemaining(expiresAt: string): string {
+  const expiresMs = new Date(expiresAt).getTime();
+  if (!Number.isFinite(expiresMs)) return 'через невідомий час';
+  const remainingMs = expiresMs - Date.now();
+  if (remainingMs <= 0) return 'термін дії минув';
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  if (totalMinutes < 60) return `через ${totalMinutes} хв`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes > 0 ? `через ${hours} год ${minutes} хв` : `через ${hours} год`;
+}
+
+interface EventPopupRenderOptions {
+  disabled: boolean;
+  errorMessage: string | null;
+  onVote: (vote: RoadEventVote) => void;
+}
+
+function renderEventPopupContent(
+  root: HTMLDivElement,
+  event: RoadEvent,
+  options: EventPopupRenderOptions,
+): void {
+  const meta = getRoadEventTypeMeta(event.type);
+  root.replaceChildren();
+
+  const header = document.createElement('div');
+  header.className = 'vialy-event-popup__header';
+  const emoji = document.createElement('span');
+  emoji.className = 'vialy-event-popup__emoji';
+  emoji.setAttribute('aria-hidden', 'true');
+  emoji.textContent = meta.emoji;
+  const title = document.createElement('span');
+  title.className = 'vialy-event-popup__title';
+  title.textContent = meta.label;
+  header.append(emoji, title);
+  root.appendChild(header);
+
+  if (event.comment) {
+    const comment = document.createElement('p');
+    comment.className = 'vialy-event-popup__comment';
+    comment.textContent = event.comment;
+    root.appendChild(comment);
+  }
+
+  const added = document.createElement('p');
+  added.className = 'vialy-event-popup__meta';
+  added.textContent = `Додано ${formatEventAddedAgo(event.createdAt)}`;
+  root.appendChild(added);
+
+  const remaining = document.createElement('p');
+  remaining.className = 'vialy-event-popup__meta';
+  remaining.textContent = `Зникне ${formatEventRemaining(event.expiresAt)}`;
+  root.appendChild(remaining);
+
+  const confirmations = document.createElement('p');
+  confirmations.className = 'vialy-event-popup__confirmations';
+  confirmations.textContent = `Підтверджень: ${event.confirmations}`;
+  root.appendChild(confirmations);
+
+  const actions = document.createElement('div');
+  actions.className = 'vialy-event-popup__actions';
+
+  const confirmButton = document.createElement('button');
+  confirmButton.type = 'button';
+  confirmButton.className = 'vialy-event-popup__vote vialy-event-popup__vote--confirm';
+  confirmButton.textContent = options.disabled ? '⏳ Актуально' : '👍 Актуально';
+  confirmButton.disabled = options.disabled;
+  confirmButton.addEventListener('click', () => options.onVote('confirm'));
+
+  const cleanButton = document.createElement('button');
+  cleanButton.type = 'button';
+  cleanButton.className = 'vialy-event-popup__vote vialy-event-popup__vote--clean';
+  cleanButton.textContent = options.disabled ? '⏳ Вже чисто' : '👎 Вже чисто';
+  cleanButton.disabled = options.disabled;
+  cleanButton.addEventListener('click', () => options.onVote('clean'));
+
+  actions.append(confirmButton, cleanButton);
+  root.appendChild(actions);
+
+  if (options.errorMessage) {
+    const error = document.createElement('p');
+    error.className = 'vialy-event-popup__error';
+    error.setAttribute('role', 'alert');
+    error.textContent = options.errorMessage;
+    root.appendChild(error);
+  }
+}
+
 function getCoordinatesBounds(
   coordinates: ReadonlyArray<ReadonlyArray<number>>,
 ): [[number, number], [number, number]] | null {
@@ -749,6 +878,9 @@ export default function MapCanvas({
   focusRoadId,
   origin,
   destination,
+  roadEvents,
+  onVoteRoadEvent,
+  onMapCenterChange,
   onRoadsLoaded,
   onRoadsError,
   onCamerasLoaded,
@@ -762,11 +894,13 @@ export default function MapCanvas({
   const fetchStartedRef = useRef(false);
   const camerasFetchStartedRef = useRef(false);
   const popupRef = useRef<Popup | null>(null);
+  const eventPopupRef = useRef<{ popup: Popup; eventId: number } | null>(null);
   const lastFocusedRoadIdRef = useRef<string | null>(null);
   const markersRef = useRef<{ origin: Marker | null; destination: Marker | null }>({
     origin: null,
     destination: null,
   });
+  const eventMarkersRef = useRef<Map<number, Marker>>(new Map());
 
   /** Актуальні пропси для обробників картки, які створюються один раз. */
   const latestRef = useRef({
@@ -780,6 +914,9 @@ export default function MapCanvas({
     focusRoadId,
     origin,
     destination,
+    roadEvents,
+    onVoteRoadEvent,
+    onMapCenterChange,
     onRoadsLoaded,
     onRoadsError,
     onCamerasLoaded,
@@ -799,6 +936,9 @@ export default function MapCanvas({
       focusRoadId,
       origin,
       destination,
+      roadEvents,
+      onVoteRoadEvent,
+      onMapCenterChange,
       onRoadsLoaded,
       onRoadsError,
       onCamerasLoaded,
@@ -810,7 +950,112 @@ export default function MapCanvas({
   const closeCameraPopup = useCallback(() => {
     popupRef.current?.remove();
     popupRef.current = null;
+    eventPopupRef.current = null;
   }, []);
+
+  const openEventPopup = useCallback(
+    (event: RoadEvent) => {
+      const map = mapRef.current;
+      const maplibre = maplibreRef.current;
+      if (!map || !maplibre) return;
+
+      closeCameraPopup();
+
+      let currentEvent = event;
+      let voting = false;
+      const content = document.createElement('div');
+      content.className = 'vialy-event-popup';
+
+      const popup = new maplibre.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        offset: 18,
+        maxWidth: '292px',
+        className: 'vialy-event-popup-wrap',
+      })
+        .setLngLat([event.lng, event.lat])
+        .setDOMContent(content);
+
+      const render = (errorMessage?: string | null) => {
+        renderEventPopupContent(content, currentEvent, {
+          disabled: voting,
+          errorMessage: errorMessage ?? null,
+          onVote: (vote) => {
+            if (voting) return;
+            voting = true;
+            render();
+            void latestRef.current
+              .onVoteRoadEvent(currentEvent.id, vote)
+              .then((updated) => {
+                voting = false;
+                if (!updated) {
+                  if (eventPopupRef.current?.popup === popup) closeCameraPopup();
+                  return;
+                }
+                currentEvent = updated;
+                if (eventPopupRef.current?.popup === popup) render();
+              })
+              .catch((cause: unknown) => {
+                voting = false;
+                const message =
+                  cause instanceof Error
+                    ? cause.message
+                    : 'Не вдалося зберегти голос. Спробуйте ще раз.';
+                if (eventPopupRef.current?.popup === popup) render(message);
+              });
+          },
+        });
+      };
+
+      render();
+      popup.addTo(map);
+
+      popup.on('close', () => {
+        if (popupRef.current === popup) popupRef.current = null;
+        if (eventPopupRef.current?.popup === popup) eventPopupRef.current = null;
+      });
+
+      popupRef.current = popup;
+      eventPopupRef.current = { popup, eventId: event.id };
+    },
+    [closeCameraPopup],
+  );
+
+  const syncEventMarkers = useCallback(() => {
+    const map = mapRef.current;
+    const maplibre = maplibreRef.current;
+    if (!map || !maplibre) return;
+
+    const events = latestRef.current.roadEvents ?? [];
+    const nowMs = Date.now();
+    const activeEvents = events.filter((event) => isRoadEventActive(event, nowMs));
+    const activeIds = new Set(activeEvents.map((event) => event.id));
+    const markers = eventMarkersRef.current;
+
+    for (const [eventId, marker] of Array.from(markers.entries())) {
+      if (!activeIds.has(eventId)) {
+        marker.remove();
+        markers.delete(eventId);
+        if (eventPopupRef.current?.eventId === eventId) closeCameraPopup();
+      }
+    }
+
+    for (const event of activeEvents) {
+      if (markers.has(event.id)) continue;
+
+      const element = createEventMarkerElement(event);
+      element.addEventListener('click', (clickEvent) => {
+        clickEvent.preventDefault();
+        clickEvent.stopPropagation();
+        openEventPopup(event);
+      });
+
+      const marker = new maplibre.Marker({ element, anchor: 'center' })
+        .setLngLat([event.lng, event.lat])
+        .addTo(map);
+      markers.set(event.id, marker);
+    }
+  }, [closeCameraPopup, openEventPopup]);
 
   const syncMarkers = useCallback(() => {
     const map = mapRef.current;
@@ -950,6 +1195,13 @@ export default function MapCanvas({
       );
       map.addControl(new maplibre.AttributionControl({ compact: true }));
 
+      const notifyMapCenter = (): void => {
+        const center = map.getCenter();
+        latestRef.current.onMapCenterChange?.({ lng: center.lng, lat: center.lat });
+      };
+      map.on('moveend', notifyMapCenter);
+      notifyMapCenter();
+
       map.on('load', () => {
         if (disposed) return;
 
@@ -964,6 +1216,8 @@ export default function MapCanvas({
         applyHighlightedCameras(map, current.cameras, current.highlightedCameraIds);
         applyCameraVisibility(map, current.showCameras);
         syncMarkers();
+        syncEventMarkers();
+        notifyMapCenter();
 
         const selectedRoute = current.routes.find(
           (route) => route.id === current.selectedRouteId,
@@ -1113,12 +1367,19 @@ export default function MapCanvas({
 
       popupRef.current?.remove();
       popupRef.current = null;
+      eventPopupRef.current = null;
       lastFocusedRoadIdRef.current = null;
 
       const markers = markersRef.current;
       markers.origin?.remove();
       markers.destination?.remove();
       markersRef.current = { origin: null, destination: null };
+
+      // eventMarkersRef — стабільна Map для маркерів подій (не вузол React).
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      const eventMarkers = eventMarkersRef.current;
+      for (const marker of eventMarkers.values()) marker.remove();
+      eventMarkers.clear();
 
       mapRef.current?.remove();
       mapRef.current = null;
@@ -1127,7 +1388,7 @@ export default function MapCanvas({
         delete (window as Window & { __vialyMap?: MapLibreMap }).__vialyMap;
       }
     };
-  }, [syncMarkers, closeCameraPopup]);
+  }, [syncMarkers, syncEventMarkers, closeCameraPopup]);
 
   // Оновлення даних доріг (наприклад, після нового відгуку) — колір перераховує вираз шару.
   useEffect(() => {
@@ -1175,6 +1436,11 @@ export default function MapCanvas({
   useEffect(() => {
     syncMarkers();
   }, [origin, destination, syncMarkers]);
+
+  // Оновлення живих подій: додає/прибирає маркери та закриває попап зниклої події.
+  useEffect(() => {
+    syncEventMarkers();
+  }, [roadEvents, syncEventMarkers]);
 
   // Переліт до ділянки з посилання ?road={id}, щойно відомі і геометрія, і карта.
   useEffect(() => {

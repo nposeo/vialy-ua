@@ -18,6 +18,8 @@ export const NICKNAME_MAX_LENGTH = 24;
 export const POINTS_FOR_REPORT = 10;
 /** Бали за першу оцінку ділянки (бонус першопрохідця). */
 export const POINTS_FOR_FIRST_REPORT = 20;
+/** Бали за публікацію живої події на дорозі (етап 7). */
+export const POINTS_FOR_ROAD_EVENT = 15;
 
 export const LEADERBOARD_LIMIT = 10;
 

@@ -1,5 +1,6 @@
 import type { Feature, LineString } from 'geojson';
 import type { RouteCamera } from '@/types/camera';
+import type { RoadEvent } from '@/types/event';
 
 /** Координата у форматі GeoJSON: [довгота, широта]. */
 export type LngLatTuple = [number, number];
@@ -153,6 +154,8 @@ export interface RouteAlternative {
   distance: number;
   /** Камери автофіксації в радіусі 50 м від лінії маршруту, у порядку від старту до фінішу. */
   cameras: RouteCamera[];
+  /** Активні живі події в радіусі 100 м від лінії маршруту (етап 7). */
+  events: RoadEvent[];
   metrics: RouteMetrics;
 }
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
+import AddEventModal from '@/components/AddEventModal';
 import InstallPwaBanner from '@/components/InstallPwaBanner';
 import LeaderboardModal from '@/components/LeaderboardModal';
 import MapCanvas from '@/components/MapCanvas';
@@ -11,6 +12,11 @@ import SearchPanel from '@/components/SearchPanel';
 import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
 import { supabaseStatus } from '@/lib/supabase';
 import { normalizeCameras } from '@/services/camerasService';
+import {
+  createRoadEvent,
+  fetchActiveRoadEvents,
+  voteRoadEvent,
+} from '@/services/eventsService';
 import {
   getOrCreateDeviceId,
   getOrCreateDriverProfile,
@@ -25,8 +31,15 @@ import {
 import type { CamerasData } from '@/types/camera';
 import type { DriverProfile } from '@/types/gamification';
 import {
+  isRoadEventActive,
+  type RoadEvent,
+  type RoadEventType,
+  type RoadEventVote,
+} from '@/types/event';
+import {
   getRoadClassFromRef,
   type GeocodingResult,
+  type MapPoint,
   type RoadClass,
   type RoadFeature,
   type RoadProperties,
@@ -171,6 +184,14 @@ export default function HomeClient() {
   const [cameras, setCameras] = useState<CamerasData | null>(null);
   const [showCameras, setShowCameras] = useState(true);
 
+  // Живі події на дорогах (етап 7) і центр карти для публікації без GPS.
+  const [roadEvents, setRoadEvents] = useState<RoadEvent[]>([]);
+  const [mapCenter, setMapCenter] = useState<MapPoint | null>(null);
+  const roadEventsRef = useRef<RoadEvent[]>([]);
+  useEffect(() => {
+    roadEventsRef.current = roadEvents;
+  }, [roadEvents]);
+
   // Гейміфікація: анонімний device_id у localStorage, профіль водія та модалка лідерів.
   // device_id читається лише в браузері й не впливає на серверну розмітку.
   const [deviceId] = useState<string | null>(() =>
@@ -269,6 +290,89 @@ export default function HomeClient() {
     };
   }, [ratingsRetryToken]);
 
+  // Живі події: завантажуємо активні (expires_at > now) і періодично оновлюємо,
+  // щоб прострочені маркери зникали без перезавантаження сторінки.
+  useEffect(() => {
+    if (!supabaseStatus.configured) return;
+
+    let active = true;
+
+    const refresh = () => {
+      fetchActiveRoadEvents()
+        .then((events) => {
+          if (active) setRoadEvents(events);
+        })
+        .catch(() => {
+          // Події — додаткова інформація: якщо мережа відсутня, карта працює без них.
+        });
+    };
+
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Прибираємо прострочені події зі стану, навіть якщо мережа недоступна.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setRoadEvents((previous) => {
+        const nowMs = Date.now();
+        const next = previous.filter((event) => isRoadEventActive(event, nowMs));
+        return next.length === previous.length ? previous : next;
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handlePublishRoadEvent = useCallback(
+    async (input: {
+      type: RoadEventType;
+      lat: number;
+      lng: number;
+      comment: string;
+    }): Promise<{ pointsAwarded: number }> => {
+      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
+      const result = await createRoadEvent({
+        type: input.type,
+        lat: input.lat,
+        lng: input.lng,
+        comment: input.comment,
+        deviceId: currentDeviceId,
+      });
+
+      setRoadEvents((previous) => [
+        result.event,
+        ...previous.filter((event) => event.id !== result.event.id),
+      ]);
+      if (result.driver) setProfile(result.driver);
+
+      return { pointsAwarded: result.pointsAwarded };
+    },
+    [deviceId],
+  );
+
+  const handleVoteRoadEvent = useCallback(
+    async (eventId: number, vote: RoadEventVote): Promise<RoadEvent | null> => {
+      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
+      const result = await voteRoadEvent(eventId, vote, currentDeviceId);
+
+      if (result.hidden || !result.event) {
+        setRoadEvents((previous) => previous.filter((event) => event.id !== eventId));
+        return null;
+      }
+
+      setRoadEvents((previous) =>
+        previous.map((event) => (event.id === eventId ? result.event ?? event : event)),
+      );
+      return result.event;
+    },
+    [deviceId],
+  );
+
   const hasRoads = roads !== null;
   // Маршрути будуємо лише після того, як стали відомі актуальні оцінки
   // (або якщо база недоступна — тоді використовуємо демонстраційні дані).
@@ -294,6 +398,7 @@ export default function HomeClient() {
           destination as GeocodingResult,
           currentRoads?.features ?? [],
           camerasRef.current?.features ?? [],
+          roadEventsRef.current,
           controller.signal,
         );
         if (!active) return;
@@ -325,9 +430,14 @@ export default function HomeClient() {
     if (currentRoutes.length === 0) return;
 
     setRoutes(
-      recalculateRouteMetrics(currentRoutes, roads.features, cameras?.features ?? []),
+      recalculateRouteMetrics(
+        currentRoutes,
+        roads.features,
+        cameras?.features ?? [],
+        roadEvents,
+      ),
     );
-  }, [roads, cameras]);
+  }, [roads, cameras, roadEvents]);
 
   const selectedRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
   const selectedRouteId = selectedRoute?.id ?? null;
@@ -519,6 +629,9 @@ export default function HomeClient() {
         focusRoadId={focusRoadId}
         origin={origin}
         destination={destination}
+        roadEvents={roadEvents}
+        onVoteRoadEvent={handleVoteRoadEvent}
+        onMapCenterChange={setMapCenter}
         onRoadsLoaded={handleRoadsLoaded}
         onRoadsError={handleRoadsError}
         onCamerasLoaded={handleCamerasLoaded}
@@ -615,6 +728,8 @@ export default function HomeClient() {
           onProfileChange={handleProfileChange}
         />
       )}
+
+      <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
 
       <InstallPwaBanner onVisibilityChange={setInstallBannerVisible} />
       <ServiceWorkerRegistrar />

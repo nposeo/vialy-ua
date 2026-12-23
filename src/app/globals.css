@@ -367,3 +367,254 @@ main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
     margin-bottom: calc(24px + var(--vialy-install-banner-height, 0px) + 0.75rem);
   }
 }
+
+/* ============================================================================
+ * Етап 7: живі події на дорогах і калькулятор пального
+ * ========================================================================== */
+
+/* Кнопка «⚠️ + Подія»: праворуч над контролами масштабу й легендою. */
+.vialy-add-event-button {
+  bottom: calc(7.25rem + env(safe-area-inset-bottom, 0px));
+  right: 0.875rem;
+}
+
+@media (min-width: 768px) {
+  .vialy-add-event-button {
+    right: 1.25rem;
+    bottom: 7.25rem;
+  }
+}
+
+main[data-install-banner="true"] .vialy-add-event-button {
+  bottom: calc(7.25rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
+}
+
+main[data-drawer-open="true"] .vialy-add-event-button {
+  display: none;
+}
+
+/* Маркер живої події: яскрава кругла кнопка з емодзі та пульсацією. */
+.vialy-event-marker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 2px solid #ffffff;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #f97316, #dc2626);
+  box-shadow:
+    0 0 0 4px rgba(249, 115, 22, 0.28),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.vialy-event-marker::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 2px solid rgba(255, 255, 255, 0.75);
+  border-radius: 9999px;
+  pointer-events: none;
+  animation: vialy-event-pulse 2s ease-out infinite;
+}
+
+.vialy-event-marker:hover,
+.vialy-event-marker:focus-visible {
+  transform: scale(1.12);
+  outline: none;
+  box-shadow:
+    0 0 0 5px rgba(249, 115, 22, 0.35),
+    0 12px 26px -8px rgba(15, 23, 42, 0.7);
+}
+
+.vialy-event-marker--repair {
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+}
+
+.vialy-event-marker--ice {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  box-shadow:
+    0 0 0 4px rgba(56, 189, 248, 0.3),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+}
+
+.vialy-event-marker--police {
+  background: linear-gradient(135deg, #6366f1, #4338ca);
+  box-shadow:
+    0 0 0 4px rgba(99, 102, 241, 0.3),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+}
+
+.vialy-event-marker--accident {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+}
+
+.vialy-event-marker--pothole {
+  background: linear-gradient(135deg, #a16207, #78350f);
+  box-shadow:
+    0 0 0 4px rgba(161, 98, 7, 0.3),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+}
+
+.vialy-event-marker__emoji {
+  font-size: 18px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+@keyframes vialy-event-pulse {
+  0% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+/* Попап живої події */
+.vialy-event-popup-wrap .maplibregl-popup-content {
+  min-width: 236px;
+  max-width: 292px;
+  border-color: #fed7aa;
+  background-color: #ffffff;
+}
+
+.vialy-event-popup {
+  padding-right: 16px;
+  color: #0f172a;
+}
+
+.vialy-event-popup__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.vialy-event-popup__emoji {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.vialy-event-popup__title {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.vialy-event-popup__comment {
+  margin-top: 6px;
+  border-radius: 8px;
+  background-color: #f8fafc;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.vialy-event-popup__meta {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #64748b;
+}
+
+.vialy-event-popup__confirmations {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #b45309;
+}
+
+.vialy-event-popup__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.vialy-event-popup__vote {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 10px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  transition:
+    background-color 0.15s ease,
+    transform 0.1s ease;
+  cursor: pointer;
+}
+
+.vialy-event-popup__vote:active {
+  transform: scale(0.97);
+}
+
+.vialy-event-popup__vote:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.vialy-event-popup__vote--confirm {
+  border: 1px solid #bbf7d0;
+  background-color: #f0fdf4;
+  color: #166534;
+}
+
+.vialy-event-popup__vote--confirm:hover:not(:disabled) {
+  background-color: #dcfce7;
+}
+
+.vialy-event-popup__vote--clean {
+  border: 1px solid #e2e8f0;
+  background-color: #f8fafc;
+  color: #475569;
+}
+
+.vialy-event-popup__vote--clean:hover:not(:disabled) {
+  background-color: #f1f5f9;
+}
+
+.vialy-event-popup__error {
+  margin-top: 6px;
+  border-radius: 8px;
+  background-color: #fef2f2;
+  padding: 5px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #b91c1c;
+}
+
+/* Модальне вікно «Подія на дорозі» */
+.vialy-event-backdrop {
+  animation: vialy-fade-in 0.18s ease both;
+}
+
+.vialy-event-modal {
+  animation: vialy-modal-in 0.24s cubic-bezier(0.32, 0.72, 0, 1) both;
+  -webkit-overflow-scrolling: touch;
+}
+
+.vialy-event-sheet--bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vialy-event-backdrop,
+  .vialy-event-modal,
+  .vialy-event-marker::after {
+    animation: none;
+  }
+}
