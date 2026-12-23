@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, MapPin, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Loader2, MapPin, X } from 'lucide-react';
 import { supabaseStatus } from '@/lib/supabase';
 import {
   MAX_ROAD_EVENT_COMMENT_LENGTH,
@@ -33,6 +33,7 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
   const [gpsCoords, setGpsCoords] = useState<MapPoint | null>(null);
   const [locationMessage, setLocationMessage] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successPoints, setSuccessPoints] = useState<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -102,6 +103,7 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
     setError(null);
     setSuccessPoints(null);
     setIsPublishing(false);
+    setIsMinimized(false);
     publishingRef.current = false;
     startLocating();
     setIsOpen(true);
@@ -211,7 +213,7 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
           type="button"
           onClick={handleOpen}
           aria-label="Додати подію на дорозі"
-          className="vialy-add-event-button pointer-events-auto absolute bottom-28 right-4 z-30 inline-flex min-h-12 items-center gap-1.5 rounded-full border border-amber-300 bg-linear-to-r from-amber-500 to-orange-500 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(234,88,12,0.65)] transition hover:from-amber-600 hover:to-orange-600 focus:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 active:scale-95 md:bottom-28 md:right-5"
+          className="vialy-add-event-button pointer-events-auto absolute bottom-28 right-4 z-[15] inline-flex min-h-12 items-center gap-1.5 rounded-full border border-amber-300 bg-linear-to-r from-amber-500 to-orange-500 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(234,88,12,0.65)] transition hover:from-amber-600 hover:to-orange-600 focus:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 active:scale-95 md:bottom-28 md:right-5"
         >
           <span aria-hidden="true" className="text-base leading-none">
             ⚠️
@@ -238,7 +240,11 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
               aria-modal={isCenterMode ? undefined : true}
               aria-labelledby="add-event-title"
               className={`vialy-event-modal pointer-events-auto w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-[0_24px_70px_-18px_rgba(15,23,42,0.55)] ${
-                isCenterMode ? 'max-h-[46dvh]' : 'max-h-[88dvh]'
+                isMinimized
+                  ? ''
+                  : isCenterMode
+                    ? 'max-h-[38dvh]'
+                    : 'max-h-[88dvh]'
               }`}
             >
               {successPoints !== null ? (
@@ -268,20 +274,60 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
                         Подія на дорозі
                       </h2>
                       <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
-                        Попередьте водіїв на 4 години. Публікація додає +15 балів.
+                        {isMinimized
+                          ? 'Вікно згорнуто — перетягніть карту, щоб вибрати точку.'
+                          : 'Попередьте водіїв на 4 години. Публікація додає +15 балів.'}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleClose}
-                      disabled={isPublishing}
-                      aria-label="Закрити вікно події"
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:opacity-40"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {isCenterMode && (
+                        <button
+                          type="button"
+                          onClick={() => setIsMinimized((minimized) => !minimized)}
+                          disabled={isPublishing}
+                          aria-expanded={!isMinimized}
+                          aria-controls="add-event-form"
+                          aria-label={
+                            isMinimized
+                              ? 'Розгорнути вікно події'
+                              : 'Згорнути вікно, щоб рухати карту'
+                          }
+                          title={
+                            isMinimized
+                              ? 'Розгорнути вікно події'
+                              : 'Згорнути, щоб рухати карту'
+                          }
+                          className="flex h-9 w-9 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:opacity-40"
+                        >
+                          {isMinimized ? (
+                            <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleClose}
+                        disabled={isPublishing}
+                        aria-label="Закрити вікно події"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:opacity-40"
+                      >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
 
+                  {isMinimized && (
+                    <p className="mt-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] font-semibold leading-snug text-slate-600">
+                      {coordsLabel
+                        ? `Обрана точка: ${coordsLabel}. Натисніть ⌃, щоб продовжити.`
+                        : 'Натисніть ⌃, щоб продовжити заповнення.'}
+                    </p>
+                  )}
+
+                  {!isMinimized && (
+                    <div id="add-event-form">
                   <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/90 p-3">
                     <div className="flex items-start gap-2">
                       {locationMode === 'locating' ? (
@@ -425,6 +471,8 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
                   <p className="mt-1.5 text-center text-[10px] text-slate-400">
                     +15 балів до рейтингу водія • подія зникне через 4 години
                   </p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -1,5 +1,6 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { connection } from 'next/server';
 import HomeClient from '@/components/HomeClient';
 import { getRoadPreview } from '@/services/roadPreviewService';
@@ -25,8 +26,27 @@ function extractRoadId(value: string | string[] | undefined): string | null {
   return null;
 }
 
-function defaultMetadata(): Metadata {
+/** Абсолютна адреса поточного запиту, щоб og:image завжди вказував на робочий домен. */
+async function resolveRequestBaseUrl(): Promise<URL | null> {
+  try {
+    const requestHeaders = await headers();
+    const hostHeader =
+      requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host') ?? '';
+    const host = hostHeader.split(',')[0]?.trim();
+    if (!host) return null;
+
+    const forwardedProto = requestHeaders.get('x-forwarded-proto')?.split(',')[0]?.trim();
+    const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+    const proto = forwardedProto || (isLocal ? 'http' : 'https');
+    return new URL(`${proto}://${host}`);
+  } catch {
+    return null;
+  }
+}
+
+function defaultMetadata(baseUrl?: URL | null): Metadata {
   return {
+    ...(baseUrl ? { metadataBase: baseUrl } : {}),
     title: DEFAULT_TITLE,
     description: DEFAULT_DESCRIPTION,
     openGraph: {
@@ -40,6 +60,7 @@ function defaultMetadata(): Metadata {
           url: '/api/og',
           width: 1200,
           height: 630,
+          type: 'image/png',
           alt: DEFAULT_OG_ALT,
         },
       ],
@@ -54,13 +75,13 @@ function defaultMetadata(): Metadata {
 }
 
 export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
-  const params = await searchParams;
+  const [params, baseUrl] = await Promise.all([searchParams, resolveRequestBaseUrl()]);
   const roadId = extractRoadId(params.road);
 
-  if (!roadId) return defaultMetadata();
+  if (!roadId) return defaultMetadata(baseUrl);
 
   const road = await getRoadPreview(roadId);
-  if (!road) return defaultMetadata();
+  if (!road) return defaultMetadata(baseUrl);
 
   const ratingText = road.rating.toFixed(1);
   const title = `Стан траси ${road.ref} (${road.name}) — Оцінка ${ratingText}/5 | Vialy UA`;
@@ -69,6 +90,7 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
   const ogAlt = `Стан траси ${road.ref} — оцінка ${ratingText}/5`;
 
   return {
+    ...(baseUrl ? { metadataBase: baseUrl } : {}),
     title,
     description,
     openGraph: {
@@ -82,6 +104,7 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
           url: ogImage,
           width: 1200,
           height: 630,
+          type: 'image/png',
           alt: ogAlt,
         },
       ],

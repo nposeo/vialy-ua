@@ -9,12 +9,16 @@ function resolveMetadataBase(): URL {
     try {
       return new URL(explicit);
     } catch {
-      // Некоректна адреса — використаємо локальний fallback.
+      // Некоректна адреса — використаємо наступний варіант.
     }
   }
+  // Продакшн-домен Vercel (без захисного preview-URL деплойменту).
+  const vercelProduction = (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? '').trim();
+  if (vercelProduction) return new URL(`https://${vercelProduction}`);
   const vercel = (process.env.VERCEL_URL ?? '').trim();
   if (vercel) return new URL(`https://${vercel}`);
-  return new URL('http://localhost:3000');
+  // У продакшені без змінних оточення не віддаємо localhost у og:image.
+  return new URL(process.env.NODE_ENV === 'production' ? 'https://vercel.app' : 'http://localhost:3000');
 }
 
 export const metadata: Metadata = {

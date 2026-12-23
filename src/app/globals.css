@@ -372,6 +372,30 @@ main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
  * Етап 7: живі події на дорогах і калькулятор пального
  * ========================================================================== */
 
+/* Панель маршруту на смартфоні: власна тонка смуга прокрутки й плавний скрол. */
+.vialy-search-panel {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+
+.vialy-search-panel::-webkit-scrollbar {
+  width: 6px;
+}
+
+.vialy-search-panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vialy-search-panel::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: rgba(148, 163, 184, 0.55);
+}
+
+.vialy-search-panel::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.7);
+}
+
 /* Кнопка «⚠️ + Подія»: праворуч над контролами масштабу й легендою. */
 .vialy-add-event-button {
   bottom: calc(7.25rem + env(safe-area-inset-bottom, 0px));

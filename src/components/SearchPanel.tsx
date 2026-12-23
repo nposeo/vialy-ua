@@ -16,6 +16,7 @@ import {
   AlertCircle,
   ArrowDownUp,
   ChevronDown,
+  ChevronUp,
   Circle,
   Clock,
   Flag,
@@ -608,6 +609,7 @@ export default function SearchPanel({
   onOpenLeaderboard,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
+  const [isCollapsed, setIsCollapsed] = useState(false);
 
   // Пальне: налаштування з localStorage; під час гідрації використовуємо
   // дефолтний знімок, а після монтування useSyncExternalStore віддає збережений.
@@ -628,8 +630,8 @@ export default function SearchPanel({
       aria-label="Пошук маршруту"
       className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:top-5 md:right-auto md:w-[400px]"
     >
-      <div className="rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl">
-        <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="vialy-search-panel max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl md:max-h-[calc(100dvh-2.5rem)]">
+        <div className={`flex items-center justify-between gap-3 ${isCollapsed ? '' : 'mb-3'}`}>
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-500/25">
               <RouteIcon className="h-5 w-5" aria-hidden="true" />
@@ -658,9 +660,26 @@ export default function SearchPanel({
                 <span aria-hidden="true">🏆</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setIsCollapsed((collapsed) => !collapsed)}
+              aria-expanded={!isCollapsed}
+              aria-controls="search-panel-body"
+              aria-label={isCollapsed ? 'Розгорнути панель маршруту' : 'Згорнути панель маршруту'}
+              title={isCollapsed ? 'Розгорнути панель' : 'Згорнути панель, щоб побачити маршрут на карті'}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+            >
+              {isCollapsed ? (
+                <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <ChevronUp className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
           </div>
         </div>
 
+        {!isCollapsed && (
+          <div id="search-panel-body">
         <div className="flex items-stretch gap-2">
           <div className="min-w-0 flex-1 space-y-2">
             <AddressField
@@ -770,6 +789,8 @@ export default function SearchPanel({
           <MousePointerClick className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           Натисніть на дорогу, щоб переглянути оцінки та залишити відгук.
         </p>
+          </div>
+        )}
       </div>
     </section>
   );
