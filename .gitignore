@@ -41,5 +41,11 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# local raw road dumps (only compressed public/roads.geojson is tracked)
+/raw_ua_roads.geojson
+/public/raw_ua_roads.geojson
+/public/11roads.geojson
+/public/roads — копия.geojson
+
 # playwright mcp
 .playwright-mcp/
