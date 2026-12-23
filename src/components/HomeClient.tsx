@@ -24,15 +24,17 @@ import {
 } from '@/services/routingService';
 import type { CamerasData } from '@/types/camera';
 import type { DriverProfile } from '@/types/gamification';
-import type {
-  GeocodingResult,
-  RoadFeature,
-  RoadProperties,
-  RoadRatingRecord,
-  RoadsData,
-  ReportTag,
-  RouteAlternative,
-  RouteMode,
+import {
+  getRoadClassFromRef,
+  type GeocodingResult,
+  type RoadClass,
+  type RoadFeature,
+  type RoadProperties,
+  type RoadRatingRecord,
+  type RoadsData,
+  type ReportTag,
+  type RouteAlternative,
+  type RouteMode,
 } from '@/types/road';
 
 const ROUTING_ERROR_MESSAGE =
@@ -88,7 +90,7 @@ function normalizeRoads(data: unknown): RoadsData | null {
     const candidate = raw as {
       id?: string | number;
       geometry?: { type?: string; coordinates?: unknown };
-      properties?: Partial<Record<keyof RoadProperties, unknown>> | null;
+      properties?: Partial<Record<keyof RoadProperties | 'reportsCount', unknown>> | null;
     };
     const geometry = candidate.geometry;
 
@@ -102,8 +104,14 @@ function normalizeRoads(data: unknown): RoadsData | null {
 
     const props = candidate.properties ?? {};
     const ratingRaw = Number(props.rating);
-    const countRaw = Number(props.ratingsCount);
+    const countRaw = Number(props.reportsCount ?? props.ratingsCount);
     const id = String(candidate.id ?? props.id ?? `road-${index}`);
+    const ref = typeof props.ref === 'string' && props.ref.trim() ? props.ref.trim() : 'Без номера';
+    const roadClassRaw = typeof props.roadClass === 'string' ? props.roadClass.toUpperCase() : '';
+    const roadClass: RoadClass | undefined =
+      roadClassRaw === 'M' || roadClassRaw === 'H' || roadClassRaw === 'P' || roadClassRaw === 'T'
+        ? roadClassRaw
+        : (getRoadClassFromRef(ref) ?? undefined);
 
     features.push({
       type: 'Feature',
@@ -111,7 +119,8 @@ function normalizeRoads(data: unknown): RoadsData | null {
       geometry: geometry as unknown as RoadFeature['geometry'],
       properties: {
         id,
-        ref: typeof props.ref === 'string' && props.ref.trim() ? props.ref.trim() : 'Без номера',
+        ref,
+        roadClass,
         name:
           typeof props.name === 'string' && props.name.trim() ? props.name.trim() : 'Ділянка дороги',
         region:

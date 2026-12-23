@@ -400,7 +400,7 @@ function RouteSummary({
   const hasRating = metrics.ratedDistanceKm > 0;
   const ratingColor = hasRating ? getRatingColor(metrics.avgRating) : '#94a3b8';
   const coveragePercent = Math.round(metrics.coverage * 100);
-  const matchedRefs = metrics.matchedRoads.map((road) => road.ref);
+  const matchedRefs = Array.from(new Set(metrics.matchedRoads.map((road) => road.ref)));
   const refsPreview = matchedRefs.slice(0, 4).join(', ');
   const hiddenRefsCount = Math.max(0, matchedRefs.length - 4);
 

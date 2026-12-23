@@ -4,11 +4,16 @@ import type { RouteCamera } from '@/types/camera';
 /** Координата у форматі GeoJSON: [довгота, широта]. */
 export type LngLatTuple = [number, number];
 
+/** Категорія української траси: магістральна, національна, регіональна, територіальна. */
+export type RoadClass = 'M' | 'H' | 'P' | 'T';
+
 export interface RoadProperties {
   /** Унікальний ідентифікатор ділянки (використовується для вибору та оновлення). */
   id: string;
-  /** Офіційний номер траси, наприклад «М06». */
+  /** Офіційний номер траси, наприклад «М-03». */
   ref: string;
+  /** Категорія траси на основі першої літери номера (М, Н, Р, Т). */
+  roadClass?: RoadClass;
   /** Повна назва траси, наприклад «Київ — Житомир — Рівне — Львів — Ужгород». */
   name: string;
   /** Короткий напрямок для картки, наприклад «Київ — Ужгород». */
@@ -25,6 +30,27 @@ export type RoadFeature = Feature<LineString, RoadProperties> & { id: string };
 export interface RoadsData {
   type: 'FeatureCollection';
   features: RoadFeature[];
+}
+
+/** Визначає категорію траси з першої літери номера (у т.ч. латинської). */
+export function getRoadClassFromRef(ref: string): RoadClass | null {
+  const first = ref.trim().charAt(0).toUpperCase();
+  switch (first) {
+    case 'М':
+    case 'M':
+      return 'M';
+    case 'Н':
+    case 'H':
+      return 'H';
+    case 'Р':
+    case 'P':
+      return 'P';
+    case 'Т':
+    case 'T':
+      return 'T';
+    default:
+      return null;
+  }
 }
 
 export type RatingTier = 'good' | 'fair' | 'poor';

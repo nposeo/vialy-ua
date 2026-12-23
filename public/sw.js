@@ -12,7 +12,7 @@
  * показати українське повідомлення про помилку, коли мережі немає.
  */
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const STATIC_CACHE = `vialy-static-${VERSION}`;
 const TILES_CACHE = 'map-tiles-cache';
 

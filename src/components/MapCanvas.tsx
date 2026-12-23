@@ -48,9 +48,16 @@ const ROUTES_SOURCE = 'routes';
 const CAMERAS_SOURCE = 'cameras';
 const ROUTE_CAMERAS_SOURCE = 'route-cameras';
 
-const ROADS_CASING_LAYER = 'roads-casing';
 const ROADS_GLOW_LAYER = 'roads-selected-glow';
-const ROADS_LAYER = 'roads-line';
+const ROADS_LINE_LAYERS = {
+  M: 'roads-line-m',
+  H: 'roads-line-h',
+  P: 'roads-line-p',
+  T: 'roads-line-t',
+} as const;
+const ROADS_MAJOR_LABEL_LAYER = 'roads-label-major';
+const ROADS_REGIONAL_LABEL_LAYER = 'roads-label-regional';
+const ROADS_LOCAL_LABEL_LAYER = 'roads-label-local';
 const ROUTES_INACTIVE_LAYER = 'routes-inactive';
 const ROUTES_CASING_LAYER = 'routes-selected-casing';
 const ROUTES_ACTIVE_LAYER = 'routes-selected';
@@ -59,6 +66,26 @@ const CAMERAS_CLUSTER_COUNT_LAYER = 'cameras-cluster-count';
 const CAMERAS_POINTS_LAYER = 'cameras-points';
 const ROUTE_CAMERAS_HALO_LAYER = 'route-cameras-halo';
 const ROUTE_CAMERAS_LAYER = 'route-cameras';
+
+/** Зуми появи категорій доріг: M/H — завжди, P — з 7.5, T — з 9.5. */
+const ZOOM_P_MIN = 7.5;
+const ZOOM_T_MIN = 9.5;
+
+/** Усі шари ліній доріг (використовуються для кліків, курсора й підсвічування). */
+const ROAD_LINE_LAYER_IDS = [
+  ROADS_LINE_LAYERS.T,
+  ROADS_LINE_LAYERS.P,
+  ROADS_LINE_LAYERS.H,
+  ROADS_LINE_LAYERS.M,
+] as const;
+
+/** Шари доріг і підписів, клік по яких відкриває картку ділянки. */
+const ROAD_CLICK_LAYER_IDS = [
+  ...ROAD_LINE_LAYER_IDS,
+  ROADS_LOCAL_LABEL_LAYER,
+  ROADS_REGIONAL_LABEL_LAYER,
+  ROADS_MAJOR_LABEL_LAYER,
+] as const;
 
 /** Усі шари камер — для перемикання видимості та перевірки кліків. */
 const CAMERA_LAYERS = [
@@ -156,6 +183,138 @@ function createCameraIcon(active: boolean): ImageData | null {
   return ctx.getImageData(0, 0, size, size);
 }
 
+function zoomInterpolate(stops: ReadonlyArray<readonly [number, number]>): ExpressionSpecification {
+  const expression: unknown[] = ['interpolate', ['linear'], ['zoom']];
+  for (const [zoom, value] of stops) expression.push(zoom, value);
+  return expression as unknown as ExpressionSpecification;
+}
+
+function roadClassFilter(roadClass: keyof typeof ROADS_LINE_LAYERS): FilterSpecification {
+  return ['==', ['get', 'roadClass'], roadClass] as unknown as FilterSpecification;
+}
+
+interface RoadLineLayerStyle {
+  id: string;
+  roadClass: keyof typeof ROADS_LINE_LAYERS;
+  minzoom?: number;
+  widthStops: ReadonlyArray<readonly [number, number]>;
+  opacityStops?: ReadonlyArray<readonly [number, number]>;
+}
+
+/**
+ * Лінії доріг за категоріями: на загальному масштабі видно лише магістралі
+ * M/H, далі плавно з'являються регіональні P, а з наближенням — територіальні T.
+ */
+const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
+  {
+    id: ROADS_LINE_LAYERS.T,
+    roadClass: 'T',
+    minzoom: ZOOM_T_MIN,
+    widthStops: [
+      [ZOOM_T_MIN, 0.4],
+      [10.3, 3.2],
+      [11, 4],
+      [14, 5.5],
+      [17, 6],
+    ],
+    opacityStops: [
+      [ZOOM_T_MIN, 0],
+      [10.2, 0.95],
+    ],
+  },
+  {
+    id: ROADS_LINE_LAYERS.P,
+    roadClass: 'P',
+    minzoom: ZOOM_P_MIN,
+    widthStops: [
+      [ZOOM_P_MIN, 0.4],
+      [8.2, 2.4],
+      [9, 3],
+      [12, 4.2],
+      [16, 5],
+    ],
+    opacityStops: [
+      [ZOOM_P_MIN, 0],
+      [8.1, 0.95],
+    ],
+  },
+  {
+    id: ROADS_LINE_LAYERS.H,
+    roadClass: 'H',
+    widthStops: [
+      [5, 3],
+      [7, 3.5],
+      [9, 4],
+      [12, 5],
+      [16, 6],
+    ],
+  },
+  {
+    id: ROADS_LINE_LAYERS.M,
+    roadClass: 'M',
+    widthStops: [
+      [5, 3.4],
+      [7, 4],
+      [9, 4.6],
+      [12, 5.5],
+      [16, 6.5],
+    ],
+  },
+];
+
+interface RoadLabelLayerStyle {
+  id: string;
+  filter: FilterSpecification;
+  minzoom: number;
+  symbolSpacing: number;
+  sizeStops: ReadonlyArray<readonly [number, number]>;
+  color: string;
+}
+
+const ROAD_LABEL_STYLES: ReadonlyArray<RoadLabelLayerStyle> = [
+  {
+    id: ROADS_LOCAL_LABEL_LAYER,
+    filter: roadClassFilter('T'),
+    minzoom: ZOOM_T_MIN,
+    symbolSpacing: 320,
+    sizeStops: [
+      [ZOOM_T_MIN, 10],
+      [12, 11],
+      [16, 13],
+    ],
+    color: '#334155',
+  },
+  {
+    id: ROADS_REGIONAL_LABEL_LAYER,
+    filter: roadClassFilter('P'),
+    minzoom: ZOOM_P_MIN,
+    symbolSpacing: 380,
+    sizeStops: [
+      [ZOOM_P_MIN, 10.5],
+      [10, 11.5],
+      [16, 13.5],
+    ],
+    color: '#334155',
+  },
+  {
+    id: ROADS_MAJOR_LABEL_LAYER,
+    filter: [
+      'any',
+      ['==', ['get', 'roadClass'], 'M'],
+      ['==', ['get', 'roadClass'], 'H'],
+    ] as unknown as FilterSpecification,
+    minzoom: 5.5,
+    symbolSpacing: 440,
+    sizeStops: [
+      [5.5, 11],
+      [9, 12.5],
+      [12, 14],
+      [16, 16],
+    ],
+    color: '#0f172a',
+  },
+];
+
 /** Додає джерела та шари картки: дороги, виділення, маршрути, камери. */
 function addBaseLayers(map: MapLibreMap): void {
   const cameraIcon = createCameraIcon(false);
@@ -178,19 +337,7 @@ function addBaseLayers(map: MapLibreMap): void {
   });
   map.addSource(ROUTE_CAMERAS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
 
-  const layers: LayerSpecification[] = [
-    {
-      id: ROADS_CASING_LAYER,
-      type: 'line',
-      source: ROADS_SOURCE,
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#0f172a',
-        'line-width': 9,
-        'line-opacity': 0.16,
-        'line-blur': 1,
-      },
-    },
+  const roadLayers: LayerSpecification[] = [
     {
       id: ROADS_GLOW_LAYER,
       type: 'line',
@@ -204,17 +351,48 @@ function addBaseLayers(map: MapLibreMap): void {
         'line-blur': 3,
       },
     },
-    {
-      id: ROADS_LAYER,
+    ...ROAD_LINE_STYLES.map<LayerSpecification>((style) => ({
+      id: style.id,
       type: 'line',
       source: ROADS_SOURCE,
+      filter: roadClassFilter(style.roadClass),
+      ...(style.minzoom !== undefined ? { minzoom: style.minzoom } : {}),
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ROAD_COLOR_EXPRESSION,
-        'line-width': 5,
-        'line-opacity': 0.95,
+        'line-width': zoomInterpolate(style.widthStops),
+        'line-opacity': style.opacityStops ? zoomInterpolate(style.opacityStops) : 0.95,
       },
-    },
+    })),
+    ...ROAD_LABEL_STYLES.map<LayerSpecification>((style) => ({
+      id: style.id,
+      type: 'symbol',
+      source: ROADS_SOURCE,
+      filter: style.filter,
+      minzoom: style.minzoom,
+      layout: {
+        'symbol-placement': 'line',
+        'text-field': ['get', 'ref'] as unknown as ExpressionSpecification,
+        'text-font': ['Open Sans Bold'],
+        'text-size': zoomInterpolate(style.sizeStops),
+        'symbol-spacing': style.symbolSpacing,
+        'text-rotation-alignment': 'map',
+        'text-pitch-alignment': 'map',
+        'text-max-angle': 30,
+        'text-padding': 2,
+        'symbol-avoid-edges': true,
+      },
+      paint: {
+        'text-color': style.color,
+        'text-halo-color': '#ffffff',
+        'text-halo-width': 2,
+        'text-halo-blur': 0.5,
+      },
+    })),
+  ];
+
+  const layers: LayerSpecification[] = [
+    ...roadLayers,
     {
       id: ROUTES_INACTIVE_LAYER,
       type: 'line',
@@ -803,34 +981,44 @@ export default function MapCanvas({
         }
       });
 
-      // Клік по трасі: знаходимо актуальний запис у стані застосунку та відкриваємо картку.
-      map.on('click', ROADS_LAYER, (event) => {
-        const cameraLayers = CAMERA_LAYERS.filter((layerId) => map.getLayer(layerId));
-        if (
-          latestRef.current.showCameras &&
-          cameraLayers.length > 0 &&
-          map.queryRenderedFeatures(event.point, { layers: cameraLayers }).length > 0
-        ) {
-          return;
-        }
+      // Клік по будь-якій видимій трасі (або її підпису): знаходимо актуальний
+      // запис у стані застосунку та відкриваємо картку ділянки.
+      for (const layerId of ROAD_CLICK_LAYER_IDS) {
+        map.on('click', layerId, (event) => {
+          const cameraLayers = CAMERA_LAYERS.filter((id) => map.getLayer(id));
+          if (
+            latestRef.current.showCameras &&
+            cameraLayers.length > 0 &&
+            map.queryRenderedFeatures(event.point, { layers: cameraLayers }).length > 0
+          ) {
+            return;
+          }
 
-        const hit = event.features?.[0];
-        if (!hit) return;
+          const hit = event.features?.[0];
+          if (!hit) return;
 
-        const properties = hit.properties as Partial<RoadProperties> | null | undefined;
-        const roadId =
-          properties?.id !== undefined && properties.id !== null
-            ? String(properties.id)
-            : hit.id !== undefined && hit.id !== null
-              ? String(hit.id)
-              : null;
-        if (!roadId) return;
+          const properties = hit.properties as Partial<RoadProperties> | null | undefined;
+          const roadId =
+            properties?.id !== undefined && properties.id !== null
+              ? String(properties.id)
+              : hit.id !== undefined && hit.id !== null
+                ? String(hit.id)
+                : null;
+          if (!roadId) return;
 
-        const road = latestRef.current.roads?.features.find(
-          (feature) => feature.properties.id === roadId,
-        );
-        if (road) latestRef.current.onRoadSelect(road);
-      });
+          const road = latestRef.current.roads?.features.find(
+            (feature) => feature.properties.id === roadId,
+          );
+          if (road) latestRef.current.onRoadSelect(road);
+        });
+
+        map.on('mouseenter', layerId, () => {
+          map.getCanvas().style.cursor = 'pointer';
+        });
+        map.on('mouseleave', layerId, () => {
+          map.getCanvas().style.cursor = '';
+        });
+      }
 
       // Клік по кластеру камер — наближаємо карту до рівня, де кластер розпадається.
       map.on('click', CAMERAS_CLUSTER_LAYER, (event) => {
@@ -884,7 +1072,9 @@ export default function MapCanvas({
       // Клік по порожньому місцю карти закриває картку ділянки.
       map.on('click', (event) => {
         if (!layersReadyRef.current) return;
-        const roadHits = map.queryRenderedFeatures(event.point, { layers: [ROADS_LAYER] });
+        const roadHits = map.queryRenderedFeatures(event.point, {
+          layers: [...ROAD_CLICK_LAYER_IDS],
+        });
         if (roadHits.length > 0) return;
 
         const cameraLayers = CAMERA_LAYERS.filter((layerId) => map.getLayer(layerId));
@@ -897,13 +1087,6 @@ export default function MapCanvas({
         }
 
         latestRef.current.onBackgroundClick();
-      });
-
-      map.on('mouseenter', ROADS_LAYER, () => {
-        map.getCanvas().style.cursor = 'pointer';
-      });
-      map.on('mouseleave', ROADS_LAYER, () => {
-        map.getCanvas().style.cursor = '';
       });
 
       for (const layerId of [
