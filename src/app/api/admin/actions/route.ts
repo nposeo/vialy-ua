@@ -1,0 +1,296 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { NextResponse, type NextRequest } from 'next/server';
+import { ADMIN_SESSION_COOKIE, isValidAdminSession } from '@/lib/adminAuth';
+import {
+  aggregateReportRatings,
+  buildRoadSegmentCatalog,
+  filterActiveEvents,
+  mapAdminEventRow,
+  mapAdminReportRow,
+  parseAdminActionPayload,
+  sortReportsForModeration,
+  type AdminEvent,
+  type AdminEventRow,
+  type AdminReport,
+  type AdminReportRow,
+  type RoadCatalogFeature,
+  type RoadLookup,
+  type RoadRatingOverride,
+} from '@/lib/adminModeration';
+import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
+
+interface RoadsGeoCache {
+  features: RoadCatalogFeature[];
+  lookup: RoadLookup;
+  ids: Set<string>;
+}
+
+let roadsGeoPromise: Promise<RoadsGeoCache> | null = null;
+
+async function loadRoadsGeo(): Promise<RoadsGeoCache> {
+  if (!roadsGeoPromise) {
+    roadsGeoPromise = readFile(path.join(process.cwd(), 'public', 'roads.geojson'), 'utf8')
+      .then((text) => {
+        const parsed = JSON.parse(text) as { features?: unknown };
+        const features = Array.isArray(parsed.features)
+          ? (parsed.features as RoadCatalogFeature[])
+          : [];
+        const lookup: RoadLookup = {};
+        const ids = new Set<string>();
+
+        for (const feature of features) {
+          const props = feature.properties;
+          if (!props || typeof props.id !== 'string') continue;
+          const id = props.id.trim();
+          if (!id) continue;
+          ids.add(id);
+          lookup[id] = {
+            ref: typeof props.ref === 'string' ? props.ref.trim() : '',
+            name: typeof props.name === 'string' ? props.name.trim() : '',
+          };
+        }
+
+        return { features, lookup, ids };
+      })
+      .catch((error: unknown) => {
+        roadsGeoPromise = null;
+        throw error;
+      });
+  }
+
+  return roadsGeoPromise;
+}
+
+function jsonError(message: string, status: number): NextResponse {
+  return NextResponse.json({ error: message }, { status, headers: NO_STORE_HEADERS });
+}
+
+function isAuthorized(request: NextRequest): boolean {
+  return isValidAdminSession(request.cookies.get(ADMIN_SESSION_COOKIE)?.value);
+}
+
+function isMissingHiddenColumn(error: { code?: string; message?: string }): boolean {
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  return (error.message ?? '').toLowerCase().includes('is_hidden');
+}
+
+/**
+ * GET /api/admin/actions — дані для дашборда: останні 50 відгуків,
+ * активні події та каталог ділянок із поточними оцінками.
+ * Доступ лише з валідною cookie admin_session=true.
+ */
+export async function GET(request: NextRequest) {
+  if (!isAuthorized(request)) {
+    return jsonError('Потрібна авторизація адміністратора.', 401);
+  }
+
+  try {
+    const admin = getSupabaseAdmin();
+    const geo = await loadRoadsGeo();
+
+    const [reportsResult, eventsResult, ratingsResult] = await Promise.all([
+      admin
+        .from('road_reports')
+        .select(
+          'id, road_id, rating, comment, created_at, author_nickname, reports_flag, is_hidden, helpful_votes',
+        )
+        .order('created_at', { ascending: false })
+        .limit(50),
+      admin.from('road_events').select('*').order('created_at', { ascending: false }),
+      admin.from('road_ratings').select('road_id, rating, reports_count'),
+    ]);
+
+    if (reportsResult.error) throw reportsResult.error;
+    if (eventsResult.error) throw eventsResult.error;
+    if (ratingsResult.error) throw ratingsResult.error;
+
+    const reports = sortReportsForModeration(
+      ((reportsResult.data ?? []) as AdminReportRow[])
+        .map((row) => mapAdminReportRow(row, geo.lookup))
+        .filter((report): report is AdminReport => report !== null),
+    );
+
+    const nowMs = Date.now();
+    const events = filterActiveEvents(
+      ((eventsResult.data ?? []) as AdminEventRow[])
+        .map((row) => mapAdminEventRow(row))
+        .filter((event): event is AdminEvent => event !== null),
+      nowMs,
+    );
+
+    const ratingOverrides: Record<string, RoadRatingOverride> = {};
+    for (const row of (ratingsResult.data ?? []) as Array<{
+      road_id?: unknown;
+      rating?: unknown;
+      reports_count?: unknown;
+    }>) {
+      const roadId = typeof row.road_id === 'string' ? row.road_id.trim() : '';
+      const rating = Number(row.rating);
+      const reportsCount = Number(row.reports_count);
+      if (!roadId || !Number.isFinite(rating) || !Number.isFinite(reportsCount)) continue;
+      ratingOverrides[roadId] = {
+        rating,
+        reportsCount: Math.max(0, Math.floor(reportsCount)),
+      };
+    }
+
+    const roads = buildRoadSegmentCatalog(geo.features, ratingOverrides);
+
+    return NextResponse.json(
+      { reports, events, roads },
+      { headers: NO_STORE_HEADERS },
+    );
+  } catch (error) {
+    console.error('Не вдалося завантажити дані адмін-панелі:', error);
+    return jsonError(
+      'Не вдалося завантажити дані адмін-панелі. Перевірте налаштування сервера та спробуйте ще раз.',
+      500,
+    );
+  }
+}
+
+/**
+ * POST /api/admin/actions — дії модератора:
+ *  - delete_report: видалити відгук і перерахувати рейтинг ділянки;
+ *  - delete_event: прибрати подію з карти;
+ *  - update_road: вручну змінити рейтинг і кількість оцінок ділянки.
+ */
+export async function POST(request: NextRequest) {
+  if (!isAuthorized(request)) {
+    return jsonError('Потрібна авторизація адміністратора.', 401);
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonError('Некоректний JSON-запит.', 400);
+  }
+
+  const parsed = parseAdminActionPayload(payload);
+  if (!parsed.ok) {
+    return jsonError(parsed.error, 400);
+  }
+
+  try {
+    const admin = getSupabaseAdmin();
+
+    if (parsed.action === 'delete_report') {
+      const { data: existing, error: findError } = await admin
+        .from('road_reports')
+        .select('id, road_id')
+        .eq('id', parsed.id)
+        .maybeSingle();
+
+      if (findError) throw findError;
+      if (!existing) {
+        return jsonError('Відгук не знайдено.', 404);
+      }
+
+      const roadId = String((existing as { road_id?: unknown }).road_id ?? '').trim();
+
+      const { error: deleteError } = await admin
+        .from('road_reports')
+        .delete()
+        .eq('id', parsed.id);
+      if (deleteError) throw deleteError;
+
+      let remainingResult = await admin
+        .from('road_reports')
+        .select('rating')
+        .eq('road_id', roadId)
+        .eq('is_hidden', false);
+
+      if (remainingResult.error && isMissingHiddenColumn(remainingResult.error)) {
+        remainingResult = await admin
+          .from('road_reports')
+          .select('rating')
+          .eq('road_id', roadId);
+      }
+      if (remainingResult.error) throw remainingResult.error;
+
+      const aggregate = aggregateReportRatings(
+        ((remainingResult.data ?? []) as Array<{ rating?: unknown }>).map((row) =>
+          Number(row.rating),
+        ),
+      );
+
+      const { error: upsertError } = await admin.from('road_ratings').upsert(
+        {
+          road_id: roadId,
+          rating: aggregate.rating,
+          reports_count: aggregate.reportsCount,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'road_id' },
+      );
+      if (upsertError) throw upsertError;
+
+      return NextResponse.json(
+        {
+          ok: true,
+          action: 'delete_report',
+          id: parsed.id,
+          roadId,
+          rating: aggregate.rating,
+          reportsCount: aggregate.reportsCount,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'delete_event') {
+      const { data: deleted, error: deleteError } = await admin
+        .from('road_events')
+        .delete()
+        .eq('id', parsed.id)
+        .select('id');
+
+      if (deleteError) throw deleteError;
+      if (!deleted || deleted.length === 0) {
+        return jsonError('Подію не знайдено.', 404);
+      }
+
+      return NextResponse.json(
+        { ok: true, action: 'delete_event', id: parsed.id },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const geo = await loadRoadsGeo();
+    if (!geo.ids.has(parsed.roadId)) {
+      return jsonError('Ділянку траси не знайдено у roads.geojson.', 404);
+    }
+
+    const { error: upsertError } = await admin.from('road_ratings').upsert(
+      {
+        road_id: parsed.roadId,
+        rating: parsed.rating,
+        reports_count: parsed.reportsCount,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'road_id' },
+    );
+    if (upsertError) throw upsertError;
+
+    return NextResponse.json(
+      {
+        ok: true,
+        action: 'update_road',
+        roadId: parsed.roadId,
+        rating: parsed.rating,
+        reportsCount: parsed.reportsCount,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
+  } catch (error) {
+    console.error('Не вдалося виконати дію адмін-панелі:', error);
+    return jsonError(
+      'Не вдалося виконати дію. Перевірте налаштування сервера та спробуйте ще раз.',
+      500,
+    );
+  }
+}

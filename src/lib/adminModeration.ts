@@ -1,0 +1,384 @@
+/** Типи та чисті хелпери адмін-панелі (етап 10). */
+
+export const ADMIN_EVENT_TYPES = ['repair', 'ice', 'police', 'accident', 'pothole'] as const;
+export type AdminEventType = (typeof ADMIN_EVENT_TYPES)[number];
+
+export interface AdminReport {
+  id: number;
+  roadId: string;
+  roadRef: string | null;
+  roadName: string | null;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+  authorNickname: string;
+  reportsFlag: number;
+  isHidden: boolean;
+  helpfulVotes: number;
+}
+
+export interface AdminEvent {
+  id: number;
+  type: AdminEventType;
+  comment: string | null;
+  lat: number;
+  lng: number;
+  confirmations: number;
+  createdAt: string;
+  expiresAt: string;
+  reportsFlag: number;
+  isHidden: boolean;
+}
+
+export interface AdminRoadSegment {
+  id: string;
+  ref: string;
+  name: string;
+  region: string;
+  roadClass: string;
+  rating: number;
+  reportsCount: number;
+  hasOverride: boolean;
+}
+
+export interface AdminReportRow {
+  id?: number | string | null;
+  road_id?: string | null;
+  rating?: number | string | null;
+  comment?: string | null;
+  created_at?: string | null;
+  author_nickname?: string | null;
+  reports_flag?: number | string | null;
+  is_hidden?: boolean | null;
+  helpful_votes?: number | string | null;
+}
+
+export interface AdminEventRow {
+  id?: number | string | null;
+  type?: string | null;
+  comment?: string | null;
+  lat?: number | string | null;
+  lng?: number | string | null;
+  confirmations?: number | string | null;
+  created_at?: string | null;
+  expires_at?: string | null;
+  reports_flag?: number | string | null;
+  is_hidden?: boolean | null;
+}
+
+export interface RoadLookupEntry {
+  ref: string;
+  name: string;
+}
+
+export type RoadLookup = Record<string, RoadLookupEntry>;
+
+export interface RoadCatalogFeature {
+  properties?: {
+    id?: unknown;
+    ref?: unknown;
+    name?: unknown;
+    region?: unknown;
+    roadClass?: unknown;
+    rating?: unknown;
+  } | null;
+}
+
+export interface RoadRatingOverride {
+  rating: number;
+  reportsCount: number;
+}
+
+export type ParsedAdminAction =
+  | { ok: true; action: 'delete_report'; id: number }
+  | { ok: true; action: 'delete_event'; id: number }
+  | {
+      ok: true;
+      action: 'update_road';
+      roadId: string;
+      rating: number;
+      reportsCount: number;
+    }
+  | { ok: false; error: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toNonNegativeInt(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
+function toSignedInt(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+}
+
+function clampRating(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(5, Math.max(0, value));
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function parsePositiveId(value: unknown): number | null {
+  const parsed = parseFiniteNumber(value);
+  if (parsed === null || !Number.isSafeInteger(parsed) || parsed <= 0) return null;
+  return parsed;
+}
+
+/** Нормалізує рядок road_reports для адмін-панелі та додає індекс/назву траси. */
+export function mapAdminReportRow(
+  row: AdminReportRow | null | undefined,
+  lookup: RoadLookup,
+): AdminReport | null {
+  if (!row || typeof row !== 'object') return null;
+
+  const id = Number(row.id);
+  if (!Number.isFinite(id)) return null;
+
+  const roadId = typeof row.road_id === 'string' ? row.road_id.trim() : '';
+  if (!roadId) return null;
+
+  const road = lookup[roadId];
+  const rating = clampRating(Number(row.rating));
+  const comment =
+    typeof row.comment === 'string' && row.comment.trim() ? row.comment.trim() : null;
+  const authorNickname =
+    typeof row.author_nickname === 'string' && row.author_nickname.trim()
+      ? row.author_nickname.trim()
+      : 'Анонімний водій';
+
+  return {
+    id,
+    roadId,
+    roadRef: road?.ref ?? null,
+    roadName: road?.name ?? null,
+    rating,
+    comment,
+    createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+    authorNickname,
+    reportsFlag: toNonNegativeInt(row.reports_flag),
+    isHidden: row.is_hidden === true,
+    helpfulVotes: toNonNegativeInt(row.helpful_votes),
+  };
+}
+
+/** Спочатку відгуки зі скаргами (reports_flag > 0), далі — найновіші. */
+export function sortReportsForModeration<
+  T extends { id: number; reportsFlag: number; createdAt: string },
+>(reports: readonly T[]): T[] {
+  return [...reports].sort((a, b) => {
+    const flaggedDiff = Number(b.reportsFlag > 0) - Number(a.reportsFlag > 0);
+    if (flaggedDiff !== 0) return flaggedDiff;
+
+    const aTime = Date.parse(a.createdAt);
+    const bTime = Date.parse(b.createdAt);
+    const timeA = Number.isFinite(aTime) ? aTime : 0;
+    const timeB = Number.isFinite(bTime) ? bTime : 0;
+    if (timeB !== timeA) return timeB - timeA;
+
+    return b.id - a.id;
+  });
+}
+
+/** Активна подія: не прихована, не прострочена, confirmations >= 0. */
+export function filterActiveEvents<
+  T extends { confirmations: number; isHidden: boolean; expiresAt: string },
+>(events: readonly T[], nowMs: number): T[] {
+  return events.filter((event) => {
+    if (event.isHidden || event.confirmations < 0) return false;
+    const expiresMs = Date.parse(event.expiresAt);
+    return Number.isFinite(expiresMs) && expiresMs > nowMs;
+  });
+}
+
+/** Нормалізує рядок road_events; повертає null для невідомого типу чи координат. */
+export function mapAdminEventRow(
+  row: AdminEventRow | null | undefined,
+): AdminEvent | null {
+  if (!row || typeof row !== 'object') return null;
+
+  const type = typeof row.type === 'string' ? row.type : '';
+  if (!(ADMIN_EVENT_TYPES as readonly string[]).includes(type)) return null;
+  const eventType = type as AdminEventType;
+
+  const id = Number(row.id);
+  const lat = Number(row.lat);
+  const lng = Number(row.lng);
+  if (!Number.isFinite(id) || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const comment =
+    typeof row.comment === 'string' && row.comment.trim()
+      ? row.comment.trim().slice(0, 100)
+      : null;
+
+  return {
+    id,
+    type: eventType,
+    comment,
+    lat,
+    lng,
+    confirmations: toSignedInt(row.confirmations),
+    createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+    expiresAt: typeof row.expires_at === 'string' ? row.expires_at : '',
+    reportsFlag: toNonNegativeInt(row.reports_flag),
+    isHidden: row.is_hidden === true,
+  };
+}
+
+/**
+ * Перераховує середній рейтинг і кількість оцінок із масиву оцінок.
+ * Порожній масив дає { rating: 0, reportsCount: 0 }.
+ */
+export function aggregateReportRatings(ratings: readonly number[]): {
+  rating: number;
+  reportsCount: number;
+} {
+  const valid = ratings.filter((rating) => Number.isFinite(rating));
+  if (valid.length === 0) return { rating: 0, reportsCount: 0 };
+
+  const sum = valid.reduce((total, rating) => total + rating, 0);
+  return {
+    rating: Math.round((sum / valid.length) * 100) / 100,
+    reportsCount: valid.length,
+  };
+}
+
+/**
+ * Перевіряє та нормалізує тіло POST-запиту /api/admin/actions.
+ * Підтримує як camelCase, так і snake_case поля.
+ */
+export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
+  if (!isRecord(payload)) {
+    return { ok: false, error: 'Некоректний запит.' };
+  }
+
+  const rawAction = payload.action ?? payload.type;
+  const action = typeof rawAction === 'string' ? rawAction.trim() : '';
+  if (action !== 'delete_report' && action !== 'delete_event' && action !== 'update_road') {
+    return { ok: false, error: 'Невідома дія адмін-панелі.' };
+  }
+
+  if (action === 'delete_report') {
+    const id = parsePositiveId(payload.id ?? payload.reportId);
+    if (id === null) return { ok: false, error: 'Некоректний ідентифікатор відгуку.' };
+    return { ok: true, action, id };
+  }
+
+  if (action === 'delete_event') {
+    const id = parsePositiveId(payload.id ?? payload.eventId);
+    if (id === null) return { ok: false, error: 'Некоректний ідентифікатор події.' };
+    return { ok: true, action, id };
+  }
+
+  const rawRoadId = payload.roadId ?? payload.road_id;
+  const roadId = typeof rawRoadId === 'string' ? rawRoadId.trim() : '';
+  if (!roadId) {
+    return { ok: false, error: 'Не вказано ділянку траси.' };
+  }
+
+  const ratingValue = parseFiniteNumber(payload.rating);
+  if (ratingValue === null || ratingValue < 1 || ratingValue > 5) {
+    return { ok: false, error: 'Рейтинг має бути від 1.0 до 5.0.' };
+  }
+  const rating = Math.round(ratingValue * 100) / 100;
+
+  const reportsCountValue = parseFiniteNumber(
+    payload.reportsCount ?? payload.reports_count,
+  );
+  if (
+    reportsCountValue === null ||
+    !Number.isSafeInteger(reportsCountValue) ||
+    reportsCountValue < 0
+  ) {
+    return { ok: false, error: 'Кількість оцінок має бути цілим невід’ємним числом.' };
+  }
+
+  return {
+    ok: true,
+    action,
+    roadId,
+    rating,
+    reportsCount: reportsCountValue,
+  };
+}
+
+/**
+ * Пошук ділянок трас за індексом (ref), назвою, регіоном або id.
+ * Усі слова запиту мають зустрічатися; регістр не враховується.
+ */
+export function searchRoadSegments<T extends AdminRoadSegment>(
+  segments: readonly T[],
+  query: string,
+  limit = 60,
+): T[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery || limit <= 0) return [];
+
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const max = Math.max(0, Math.floor(limit));
+  const results: T[] = [];
+
+  for (const segment of segments) {
+    const haystack = `${segment.id} ${segment.ref} ${segment.name} ${segment.region}`.toLowerCase();
+    if (tokens.every((token) => haystack.includes(token))) {
+      results.push(segment);
+      if (results.length >= max) break;
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Формує каталог ділянок для редактора: базові дані з roads.geojson
+ * перекриваються актуальними оцінками з road_ratings.
+ */
+export function buildRoadSegmentCatalog(
+  features: readonly RoadCatalogFeature[],
+  ratings: Record<string, RoadRatingOverride | undefined>,
+): AdminRoadSegment[] {
+  const segments: AdminRoadSegment[] = [];
+  const seen = new Set<string>();
+
+  for (const feature of features) {
+    const props = feature.properties;
+    if (!props) continue;
+
+    const id = typeof props.id === 'string' ? props.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const ref = typeof props.ref === 'string' ? props.ref.trim() : '';
+    const name = typeof props.name === 'string' ? props.name.trim() : '';
+    const region = typeof props.region === 'string' ? props.region.trim() : '';
+    const roadClass = typeof props.roadClass === 'string' ? props.roadClass.trim() : '';
+    const baseRating = clampRating(Number(props.rating));
+    const override = ratings[id];
+    const overrideRating = override ? Number(override.rating) : Number.NaN;
+    const overrideCount = override ? Number(override.reportsCount) : Number.NaN;
+    const hasOverride = Number.isFinite(overrideRating) && Number.isFinite(overrideCount);
+
+    segments.push({
+      id,
+      ref,
+      name,
+      region,
+      roadClass,
+      rating: hasOverride ? clampRating(overrideRating) : baseRating,
+      reportsCount: hasOverride ? toNonNegativeInt(overrideCount) : 0,
+      hasOverride,
+    });
+  }
+
+  return segments;
+}

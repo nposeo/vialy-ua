@@ -300,6 +300,42 @@ export default function HomeClient() {
     };
   }, [ratingsRetryToken]);
 
+  // Миттєве перефарбування ділянки на вже відкритій карті, коли адміністратор
+  // зберігає нову оцінку в іншій вкладці (адмін-панель пише подію в localStorage).
+  useEffect(() => {
+    function handleStorage(event: StorageEvent) {
+      if (event.key !== 'vialy:admin-road-rating' || !event.newValue) return;
+
+      try {
+        const payload = JSON.parse(event.newValue) as {
+          roadId?: unknown;
+          rating?: unknown;
+          reportsCount?: unknown;
+        };
+        if (typeof payload.roadId !== 'string' || !payload.roadId.trim()) return;
+
+        const rating = Number(payload.rating);
+        if (!Number.isFinite(rating)) return;
+
+        const count = Number(payload.reportsCount);
+        const roadId = payload.roadId.trim();
+        const safeRating = Math.min(5, Math.max(0, rating));
+        const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+
+        setRemoteRatings((previous) => {
+          const next = new Map(previous);
+          next.set(roadId, { roadId, rating: safeRating, reportsCount: safeCount });
+          return next;
+        });
+      } catch {
+        // Некоректні дані синхронізації ігноруємо.
+      }
+    }
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
   // Живі події: завантажуємо активні (expires_at > now) і періодично оновлюємо,
   // щоб прострочені маркери зникали без перезавантаження сторінки.
   useEffect(() => {

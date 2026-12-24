@@ -9,8 +9,8 @@
  *  - Навігація (HTML) — спочатку мережа з таймаутом, інакше збережена
  *    копія саме цієї сторінки (кожна SEO-сторінка кешується окремо).
  *
- * Запити до Supabase, OSRM і Photon не перехоплюються: застосунок має сам
- * показати українське повідомлення про помилку, коли мережі немає.
+ * Запити до Supabase, OSRM і Photon та службова сторінка /admin не перехоплюються:
+ * застосунок має сам показати українське повідомлення про помилку, коли мережі немає.
  */
 
 const VERSION = 'v4';
@@ -97,6 +97,8 @@ function isBackendRequest(url) {
   const path = url.pathname;
   return (
     path.startsWith('/api/') ||
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
     path.includes('/rest/v1/') ||
     path.includes('/auth/v1/') ||
     path.includes('/rpc/')

@@ -35,6 +35,8 @@ npm run dev
 NEXT_PUBLIC_MAP_STYLE_URL=https://basemaps.cartocdn.com/gl/positron-gl-style/style.json
 NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<publishable/anon key>
+SUPABASE_SERVICE_ROLE_KEY=<secret service_role key>
+ADMIN_PASSWORD=<пароль адміністратора>
 NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 ```
 
@@ -42,6 +44,8 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 - Можна вказати будь-який інший сумісний з MapLibre стиль.
 - `NEXT_PUBLIC_SUPABASE_URL` — адреса проєкту з Dashboard → Project Settings → API (саме `https://…supabase.co`, а не ключ). Якщо вставити повне посилання на кшталт `https://…supabase.co/rest/v1/`, клієнт нормалізує його до origin і не дублює `/rest/v1`.
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY` — **публічний** publishable/anon ключ. Секретний ключ (`sb_secret_…`, `service_role` JWT, персональний токен `sbp_…`) у `NEXT_PUBLIC_*` використовувати не можна: він потрапить у браузер.
+- `SUPABASE_SERVICE_ROLE_KEY` — секретний `service_role` ключ Supabase (Project Settings → API). Потрібен лише серверним API-маршрутам `/api/admin/*` і ніколи не використовується в `NEXT_PUBLIC_*` чи клієнтських компонентах.
+- `ADMIN_PASSWORD` — пароль для входу в адмін-панель `/admin`. Якщо він містить символ `$`, у файлі `.env.local` його слід екранувати як `\$` (наприклад, `ADMIN_PASSWORD=abc\$123`), бо Next.js розгортає змінні в `.env*`; на Vercel змінні оточення зберігаються буквально.
 - `NEXT_PUBLIC_SITE_URL` — необов'язкова публічна адреса сайту (наприклад, `https://vialy.ua`) для формування абсолютних URL у `og:image`/`twitter:image`, `canonical`, `sitemap.xml` і `robots.txt`. На Vercel використовуються `VERCEL_PROJECT_PRODUCTION_URL` (продакшн-домен) і `VERCEL_URL`, локально — `http://localhost:3000`; під час запиту `og:image`/metadata додатково прив'язується до фактичного хоста. Якщо домен налаштовано, варто явно вказати `NEXT_PUBLIC_SITE_URL`, щоб Telegram коректно завантажував прев'ю, а пошуковики бачили правильний домен у sitemap.
 - Якщо Supabase не налаштовано або ключі некоректні, застосунок працює в демо-режимі на оцінках із `roads.geojson`, показує попередження в легенді та вимикає надсилання відгуків.
 
@@ -96,7 +100,7 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 | `npm run start` | Запуск продакшн-збірки |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Перевірка TypeScript (`tsc --noEmit`) |
-| `npm test` | Юніт-тести (`node --test`): фільтр спаму, honeypot, time-to-submit, `client_hash`, localStorage-захист скарг |
+| `npm test` | Юніт-тести (`node --test`): фільтр спаму, honeypot, time-to-submit, `client_hash`, localStorage-захист скарг, авторизація й модерація адмін-панелі |
 | `node scripts/process_roads.js` | Перегенерація `public/roads.geojson` з `raw_ua_roads.geojson` (фільтр М/Н/Р/Т, об'єднання у сегменти 5–15 км, спрощення, стиснення) |
 
 ## Можливості
@@ -151,7 +155,7 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
   - **`/roads`** — серверний каталог усіх унікальних номерів із `public/roads.geojson` (682 траси, 5 311 сегментів), об'єднаних з актуальними оцінками `road_ratings` із Supabase (за недоступності бази — fallback на рейтинги з GeoJSON). Пошук за номером чи назвою, фільтр-таби та групи **Міжнародні (М)**, **Національні (Н)**, **Регіональні й територіальні (Р, Т)**; для кожної траси — номер, назва, середній рейтинг по сегментах, кількість відгуків, статус покриття та посилання на детальну сторінку. Сторінки виконані в темному стилі (`slate-950`) з власною шапкою/футером і адаптивні: на десктопі — таблиця, на смартфоні — картки.
   - **`/roads/[ref]`** — динамічна SSR-сторінка траси з підтримкою кирилиці в URL (наприклад, `/roads/%D0%9C-05`) і латинських синонімів `M/H/P/T`. `generateMetadata` повертає заголовок `Стан траси {ref} ({roadName}) сьогодні — Оцінка {rating}/5, ями та відгуки | Vialy UA`, опис `Актуальний стан покриття траси {ref} за відгуками водіїв ({totalReports} оцінок). Перевірте ділянки з ямами, камери автофіксації та побудуйте маршрут в об'їзд.`, canonical і `openGraph.images` на `/api/og?road={id першого сегмента}`. Контент: хлібні крихти `Головна (Карта) → Всі траси → Траса {ref}`, `<h1>Стан траси {ref} — {roadName}</h1>`, зведена картка (кольоровий рейтинг, кількість оцінок, ділянок і критичних сегментів, статус покриття), CTA **«🗺️ Відкрити трасу {ref} на інтерактивній карті»** (`/?ref={ref}` — карта `fitBounds`-ить усі сегменти траси), повний список сегментів із рейтингом ⭐, кількістю відгуків і кнопкою **«Оцінити ділянку»** (`/?road={id}` — відкриває `RoadDrawer`), стрічка останніх відгуків по всіх сегментах траси (позивний, ранг, оцінка, теги, коментар, дата, «Актуально») та JSON-LD `@graph` із `WebPage`, `BreadcrumbList`, `Product` і `AggregateRating`.
   - **Навігація з карти**: у шапці панелі пошуку — кнопка **«📋 Список трас»** (`/roads`), а на карті підтримуються deep links `?ref={ref}` (фокус на всю трасу) та `?road={id}` (конкретна ділянка).
-  - **`/sitemap.xml`** (`src/app/sitemap.ts`) містить `/` (priority 1.0), `/roads` (0.9) та всі 682 сторінки `/roads/{ref}` (0.8, `changeFrequency: 'daily'`); **`/robots.txt`** (`src/app/robots.ts`) дозволяє обхід усього сайту та вказує `Sitemap`. Базовий домен береться з `NEXT_PUBLIC_SITE_URL` → `VERCEL_PROJECT_PRODUCTION_URL` → `VERCEL_URL` → локальний fallback (`src/lib/siteUrl.ts`).
+  - **`/sitemap.xml`** (`src/app/sitemap.ts`) містить `/` (priority 1.0), `/roads` (0.9) та всі 682 сторінки `/roads/{ref}` (0.8, `changeFrequency: 'daily'`); **`/robots.txt`** (`src/app/robots.ts`) дозволяє обхід сайту, забороняє службову сторінку `/admin` і вказує `Sitemap`. Базовий домен береться з `NEXT_PUBLIC_SITE_URL` → `VERCEL_PROJECT_PRODUCTION_URL` → `VERCEL_URL` → локальний fallback (`src/lib/siteUrl.ts`).
 - **Антиспам і народна модерація** (етап 9):
   - створення оцінок і живих подій проходить через серверні Next.js API-маршрути **`POST /api/reports`** і **`POST /api/events`** (клієнт більше не викликає `submit_road_report` / `create_road_event` напряму);
   - на кожному запиті перевіряються: **honeypot** `website_url` (приховане поле `display: none`, `tabIndex={-1}`, `autoComplete="off"`; якщо заповнене — сервер тихо відповідає `200 OK` без запису), **time-to-submit** (форма, заповнена швидше ніж за 1,5 с, відхиляється), **фільтр спаму** (`src/utils/spamFilter.ts` блокує URL, домени `.com`/`.ua`, `t.me`, `@`, номери телефонів, нецензурну лексику, спам-рекламу та повторювані символи на кшталт `аааааааа`/`111111` — для коментарів і позивних) і **rate limiting**: не більше **5 оцінок** і **3 подій** за **60 хвилин** з одного `client_hash` (SHA-256 від IP із `x-forwarded-for` та `device_id`); при перевищенні — `429` з повідомленням *«Забагато запитів. Спробуйте пізніше»*;
@@ -159,6 +163,11 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
   - після **3 скарг** запис автоматично отримує `is_hidden = true` (подія додатково завершується `expires_at = now()`) і миттєво зникає з карти, попапа та списку відгуків; приховані відгуки не повертають ані RLS-політики, ані `get_recent_road_reports`, ані SEO-сторінки `/roads/[ref]`;
   - усі повідомлення про помилки валідації та скарги — українською.
 - **Адаптивність**: мобільний-first; панель пошуку й картка ділянки на смартфоні займають нижню частину екрана, на десктопі — бічні панелі. Легенда та елементи керування картою не перекриваються.
+- **Захищена паролем адмін-панель** (`/admin`, етап 10):
+  - вхід за паролем `ADMIN_PASSWORD` через `POST /api/admin/auth` (порівняння SHA-256 + `crypto.timingSafeEqual`, без витоку довжини); у разі успіху встановлюється `httpOnly` cookie `admin_session=true` на 7 днів (`SameSite=Lax`, `Secure` за HTTPS), вихід — `POST /api/admin/logout` видаляє cookie; без cookie сторінка `/admin` показує лише форму входу, а `GET`/`POST /api/admin/actions` повертають `401`;
+  - серверний клієнт `src/lib/supabaseAdmin.ts` із секретним `SUPABASE_SERVICE_ROLE_KEY` використовується лише в API Route Handlers, ніколи не потрапляє в клієнтські бандли; для `/admin` виставлено `robots: { index: false, follow: false }`, а `robots.txt` забороняє `/admin`;
+  - дашборд (`src/components/AdminDashboard.tsx`) має три вкладки: **«💬 Останні відгуки та скарги»** (останні 50 записів `road_reports`, відгуки зі `reports_flag > 0` підсвічені червоним і підняті вгору, кнопка «🗑️ Видалити» видаляє відгук, перераховує середній рейтинг не прихованих відгуків і робить upsert у `road_ratings`), **«⚠️ Активні події на трасах»** (активні маркери `road_events` з типом, коментарем і підтвердженнями, кнопка «Прибрати з карти») та **«🛣️ Редактор ділянок трас»** (пошук за індексом `Н-08`, `Н-31`, `М-05`, назвою, регіоном чи `id`; вибір ділянки, повзунок/інпут рейтингу 1.0–5.0 і кількості оцінок, «Зберегти оцінку» через `update_road`);
+  - усі дії оновлюють інтерфейс без перезавантаження; після збереження оцінки в `localStorage` пишеться подія `vialy:admin-road-rating`, яку слухає відкрита карта в іншій вкладці й миттєво перефарбовує ділянку.
 - **PWA та офлайн-режим**: застосунок встановлюється на головний екран Android та iOS і відкривається в standalone-режимі без рамок браузера; плашка встановлення сама визначає платформу, а закриття запам’ятовується на 7 днів. `roads.geojson`, статика, стиль карти та переглянуті тайли (до 200) кешуються Service Worker, тож карта з оцінками трас відкривається й за слабкого або відсутнього інтернету.
 - Стани завантаження (скелетони), помилки з кнопкою «Спробувати ще раз», доступні ролі (`combobox`, `listbox`, `radiogroup`, `dialog`, `alert`, `status`).
 
@@ -251,6 +260,7 @@ tests/
   antiSpam.test.mjs             # honeypot, time-to-submit, client_hash, normalizeDeviceId
   spamFilter.test.mjs           # URL/телефони/лайка/реклама/повтори, позивні
   moderation.test.mjs           # localStorage-захист повторних скарг
+  admin.test.mjs                # адмін-авторизація, рейтинги, пошук ділянок, валідація дій
 scripts/
   copy-maplibre-worker.mjs      # postinstall-копіювання воркера
   process_roads.js              # фільтрація, об'єднання, спрощення та стиснення доріг
@@ -262,6 +272,7 @@ src/
     not-found.tsx               # темна 404-сторінка з посиланнями на /roads і /
     roads/page.tsx              # серверний каталог трас (/roads) + metadata + Suspense
     roads/[ref]/page.tsx        # SSR-сторінка траси (/roads/{ref}): metadata, JSON-LD, сегменти, відгуки
+    admin/page.tsx              # /admin: форма входу або дашборд за httpOnly cookie, robots noindex/nofollow
     sitemap.ts                  # MetadataRoute.Sitemap (/sitemap.xml): /, /roads, усі /roads/{ref}
     robots.ts                   # MetadataRoute.Robots (/robots.txt) із посиланням на sitemap
     api/og/route.tsx            # GET /api/og?road={id}: динамічна OpenGraph-картинка 1200×630
@@ -269,6 +280,9 @@ src/
     api/route/route.ts          # GET /api/route?lon1=&lat1=&lon2=&lat2=: серверний проксі OSRM
     api/reports/route.ts        # POST /api/reports: honeypot, time-to-submit, ліміт 5/год, спам-фільтр, submit_road_report
     api/events/route.ts         # POST /api/events: honeypot, time-to-submit, ліміт 3/год, спам-фільтр, create_road_event
+    api/admin/auth/route.ts     # POST /api/admin/auth: перевірка пароля й httpOnly cookie admin_session
+    api/admin/logout/route.ts   # POST /api/admin/logout: видалення cookie admin_session
+    api/admin/actions/route.ts  # GET/POST /api/admin/actions: дані дашборда, delete_report, delete_event, update_road
     globals.css                 # Tailwind, анімації, стилі маркерів/контролів/плашки PWA/попапа подій
   components/
     HomeClient.tsx              # клієнтський стан застосунку: дороги, маршрути, оцінки, події, ?road, ?ref
@@ -284,10 +298,15 @@ src/
     LeaderboardModal.tsx        # модальне вікно «Топ водіїв тижня» та особистий прогрес
     InstallPwaBanner.tsx        # плашка встановлення PWA (Android-промпт / iOS-підказка)
     ServiceWorkerRegistrar.tsx  # реєстрація /sw.js після завантаження сторінки
+    AdminLogin.tsx              # форма пароля для входу в адмін-панель
+    AdminDashboard.tsx          # три вкладки модерації: відгуки, події, редактор ділянок
   hooks/
     useRoadReports.ts           # останні відгуки, стани завантаження/помилки
   lib/
     supabase.ts                 # клієнт Supabase + перевірка публічних ключів
+    supabaseAdmin.ts            # серверний Supabase із service_role (лише API Routes)
+    adminAuth.ts                # cookie admin_session і timing-safe перевірка пароля
+    adminModeration.ts          # чисті хелпери: рейтинги, пошук ділянок, валідація дій, мапінг рядків
     antiSpam.ts                 # honeypot, time-to-submit, IP клієнта, client_hash, device_id
     spamRateLimit.ts            # атомарний ліміт через RPC consume_spam_slot + резервний шлях
     ratingCooldown.ts           # антиспам localStorage (1 година)
