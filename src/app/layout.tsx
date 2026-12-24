@@ -2,27 +2,10 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './globals.css';
-
-function resolveMetadataBase(): URL {
-  const explicit = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim();
-  if (explicit) {
-    try {
-      return new URL(explicit);
-    } catch {
-      // Некоректна адреса — використаємо наступний варіант.
-    }
-  }
-  // Продакшн-домен Vercel (без захисного preview-URL деплойменту).
-  const vercelProduction = (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? '').trim();
-  if (vercelProduction) return new URL(`https://${vercelProduction}`);
-  const vercel = (process.env.VERCEL_URL ?? '').trim();
-  if (vercel) return new URL(`https://${vercel}`);
-  // У продакшені без змінних оточення не віддаємо localhost у og:image.
-  return new URL(process.env.NODE_ENV === 'production' ? 'https://vercel.app' : 'http://localhost:3000');
-}
+import { resolveSiteUrl } from '@/lib/siteUrl';
 
 export const metadata: Metadata = {
-  metadataBase: resolveMetadataBase(),
+  metadataBase: resolveSiteUrl(),
   title: 'Vialy UA — карта якості доріг України та розумний маршрутизатор',
   description:
     'Інтерактивна карта стану покриття автомобільних доріг України: оцінки водіїв, режими «Швидкий» і «Комфорт» та маршрути в обхід розбитих ділянок.',
@@ -58,7 +41,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="uk" className="h-full antialiased">
-      <body className="min-h-full overflow-hidden bg-slate-100 text-slate-900">{children}</body>
+      <body className="min-h-full bg-slate-950 text-slate-100">{children}</body>
     </html>
   );
 }

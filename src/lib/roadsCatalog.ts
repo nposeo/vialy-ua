@@ -49,3 +49,15 @@ export async function findRoadInCatalog(
   const roads = await getRoadsCatalog();
   return roads.find((feature) => feature.properties.id === id) ?? null;
 }
+
+/** Усі ділянки конкретної траси (за офіційним номером, наприклад «М-05»). */
+export async function findRoadsByRef(
+  ref: string | null | undefined,
+): Promise<RoadFeature[]> {
+  if (typeof ref !== 'string') return [];
+  const normalized = ref.trim();
+  if (!normalized) return [];
+
+  const roads = await getRoadsCatalog();
+  return roads.filter((feature) => feature.properties.ref === normalized);
+}

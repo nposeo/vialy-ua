@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import {
   useCallback,
   useEffect,
@@ -646,9 +647,15 @@ export default function SearchPanel({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:inline-flex">
-              MVP
-            </span>
+            <Link
+              href="/roads"
+              aria-label="Список трас України"
+              title="📋 Список трас України — каталог усіх трас"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 text-xs font-bold text-sky-700 shadow-sm transition hover:border-sky-300 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-3"
+            >
+              <span aria-hidden="true">📋</span>
+              <span className="hidden sm:inline">Список трас</span>
+            </Link>
             {onOpenLeaderboard && (
               <button
                 type="button"

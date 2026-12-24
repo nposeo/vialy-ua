@@ -1,8 +1,8 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
-import { headers } from 'next/headers';
 import { connection } from 'next/server';
 import HomeClient from '@/components/HomeClient';
+import { resolveRequestSiteUrl } from '@/lib/siteUrl';
 import { getRoadPreview } from '@/services/roadPreviewService';
 
 const DEFAULT_TITLE = 'Vialy UA — карта якості доріг України та розумний маршрутизатор';
@@ -24,24 +24,6 @@ function extractRoadId(value: string | string[] | undefined): string | null {
     return first ? first.trim() : null;
   }
   return null;
-}
-
-/** Абсолютна адреса поточного запиту, щоб og:image завжди вказував на робочий домен. */
-async function resolveRequestBaseUrl(): Promise<URL | null> {
-  try {
-    const requestHeaders = await headers();
-    const hostHeader =
-      requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host') ?? '';
-    const host = hostHeader.split(',')[0]?.trim();
-    if (!host) return null;
-
-    const forwardedProto = requestHeaders.get('x-forwarded-proto')?.split(',')[0]?.trim();
-    const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
-    const proto = forwardedProto || (isLocal ? 'http' : 'https');
-    return new URL(`${proto}://${host}`);
-  } catch {
-    return null;
-  }
 }
 
 function defaultMetadata(baseUrl?: URL | null): Metadata {
@@ -75,7 +57,7 @@ function defaultMetadata(baseUrl?: URL | null): Metadata {
 }
 
 export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
-  const [params, baseUrl] = await Promise.all([searchParams, resolveRequestBaseUrl()]);
+  const [params, baseUrl] = await Promise.all([searchParams, resolveRequestSiteUrl()]);
   const roadId = extractRoadId(params.road);
 
   if (!roadId) return defaultMetadata(baseUrl);

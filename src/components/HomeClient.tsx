@@ -66,6 +66,14 @@ function readRoadIdFromLocation(): string | null {
   return trimmed ? trimmed : null;
 }
 
+/** Зчитує номер траси для фокусу на всій трасі з адреси (?ref={ref}). */
+function readRoadRefFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const value = new URLSearchParams(window.location.search).get('ref');
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
 /** Оновлює адресний рядок без перезавантаження та без додавання історії. */
 function syncRoadUrl(roadId: string | null): void {
   if (typeof window === 'undefined') return;
@@ -179,6 +187,7 @@ export default function HomeClient() {
 
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(readRoadIdFromLocation);
   const [focusRoadId, setFocusRoadId] = useState<string | null>(readRoadIdFromLocation);
+  const [focusRoadRef] = useState<string | null>(readRoadRefFromLocation);
   const [installBannerVisible, setInstallBannerVisible] = useState(false);
 
   const [cameras, setCameras] = useState<CamerasData | null>(null);
@@ -627,6 +636,7 @@ export default function HomeClient() {
         selectedRouteId={selectedRouteId}
         selectedRoadId={selectedRoadId}
         focusRoadId={focusRoadId}
+        focusRef={focusRoadRef}
         origin={origin}
         destination={destination}
         roadEvents={roadEvents}

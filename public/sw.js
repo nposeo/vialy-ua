@@ -6,13 +6,14 @@
  *    Stale-While-Revalidate: одразу віддаємо копію з кешу, у фоні оновлюємо її.
  *  - Тайли карти — окремий кеш `map-tiles-cache` (до 200 тайлів, найстаріші
  *    витісняються першими), щоб переглянуті ділянки працювали без мережі.
- *  - Навігація (HTML) — спочатку мережа з таймаутом, інакше збережена оболонка.
+ *  - Навігація (HTML) — спочатку мережа з таймаутом, інакше збережена
+ *    копія саме цієї сторінки (кожна SEO-сторінка кешується окремо).
  *
  * Запити до Supabase, OSRM і Photon не перехоплюються: застосунок має сам
  * показати українське повідомлення про помилку, коли мережі немає.
  */
 
-const VERSION = 'v3';
+const VERSION = 'v4';
 const STATIC_CACHE = `vialy-static-${VERSION}`;
 const TILES_CACHE = 'map-tiles-cache';
 
@@ -220,18 +221,23 @@ function handleTileRequest(event) {
   );
 }
 
-/** Навігація: мережа з таймаутом, за слабкого інтернету або офлайн — кеш. */
+/** Ключ кешу для HTML-навігації — без query-параметрів, але окремо для кожного шляху. */
+function htmlCacheKey(url) {
+  return new URL(url).origin + new URL(url).pathname;
+}
+
+/** Навігація: мережа з таймаутом, за слабкого інтернету або офлайн — кеш цієї сторінки. */
 function handleNavigationRequest(event) {
   const request = event.request;
+  const url = new URL(request.url);
+  const cacheKey = htmlCacheKey(request.url);
 
   const network = fetch(request).then(async (response) => {
     if (isCacheable(response) && response.type === 'basic') {
       try {
-        const rootCopy = response.clone();
         const requestCopy = response.clone();
         const cache = await caches.open(STATIC_CACHE);
-        await cache.put('/', rootCopy);
-        await cache.put(request, requestCopy);
+        await cache.put(cacheKey, requestCopy);
       } catch {
         // Не вдалося зберегти HTML — повертаємо відповідь мережі.
       }
@@ -247,7 +253,10 @@ function handleNavigationRequest(event) {
   event.respondWith(
     (async () => {
       const cache = await caches.open(STATIC_CACHE);
-      const cached = await cache.match('/');
+      const cachedForPage = await cache.match(cacheKey);
+      const cached =
+        cachedForPage ?? (url.pathname === '/' ? await cache.match('/') : undefined);
+
       if (!cached) {
         try {
           return await network;
