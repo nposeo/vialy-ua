@@ -4,6 +4,11 @@ import {
   POINTS_FOR_ROAD_EVENT,
   type DriverProfileRow,
 } from '@/services/gamificationService';
+import {
+  hasFlaggedEvent,
+  markEventFlagged,
+  REPORTS_HIDE_THRESHOLD,
+} from '@/utils/moderation';
 import type { DriverProfile } from '@/types/gamification';
 import {
   MAX_ROAD_EVENT_COMMENT_LENGTH,
@@ -28,6 +33,8 @@ interface RoadEventRow {
   created_at: string | null;
   expires_at: string | null;
   device_id?: string | null;
+  is_hidden?: boolean | null;
+  reports_flag?: number | string | null;
 }
 
 interface CreateRoadEventRow {
@@ -48,6 +55,15 @@ export interface CreateRoadEventInput {
   lng: number;
   comment: string;
   deviceId: string;
+  /** Час відкриття форми (мс) для перевірки time-to-submit на сервері. */
+  formOpenedAt?: number;
+  /** Приховане поле honeypot, яке заповнюють лише боти. */
+  websiteUrl?: string;
+}
+
+export interface FlagRoadEventResult {
+  reportsFlag: number;
+  hidden: boolean;
 }
 
 export interface CreateRoadEventResult {
@@ -75,6 +91,7 @@ function toSignedInt(value: unknown): number {
 
 function mapRoadEventRow(row: RoadEventRow | null | undefined): RoadEvent | null {
   if (!row || typeof row !== 'object') return null;
+  if (row.is_hidden === true) return null;
   if (!isRoadEventType(row.type)) return null;
 
   const id = Number(row.id);
@@ -108,22 +125,65 @@ function extractRow<T>(data: unknown): T | null {
   return data && typeof data === 'object' ? (data as T) : null;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
- * Завантажує лише активні події: expires_at > now та confirmations >= 0.
- * Фільтр за часом дублює RLS-політику й відсікає прострочені записи на клієнті.
+ * Перетворює відповідь RPC create_road_event у CreateRoadEventResult.
+ * Використовується і серверним API-маршрутом /api/events.
+ */
+export function parseCreateRoadEventResult(
+  data: unknown,
+  deviceId: string,
+): CreateRoadEventResult {
+  const row = extractRow<CreateRoadEventRow>(data);
+  const event = mapRoadEventRow(row?.event);
+  if (!row || !event) {
+    throw new Error('База даних повернула некоректну відповідь. Спробуйте опублікувати ще раз.');
+  }
+
+  const driver = mapDriverProfileRow(row.driver, deviceId);
+
+  return {
+    event,
+    driver,
+    pointsAwarded:
+      toNonNegativeInt(row.points_awarded) > 0
+        ? toNonNegativeInt(row.points_awarded)
+        : POINTS_FOR_ROAD_EVENT,
+  };
+}
+
+function isMissingHiddenColumn(error: { code?: string; message?: string }): boolean {
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  return (error.message ?? '').toLowerCase().includes('is_hidden');
+}
+
+/**
+ * Завантажує лише активні події: expires_at > now, confirmations >= 0
+ * та is_hidden = false (дублює RLS-політику й відсікає приховані записи).
+ * Якщо SQL-міграцію етапу 9 ще не застосовано і колонки is_hidden немає,
+ * повертаємося до сумісного запиту без неї (приховані записи тоді відсутні).
  */
 export async function fetchActiveRoadEvents(): Promise<RoadEvent[]> {
   const client = getSupabaseClient();
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
 
-  const { data, error } = await client
-    .from('road_events')
-    .select('id, type, comment, lat, lng, confirmations, created_at, expires_at, device_id')
-    .gt('expires_at', nowIso)
-    .gte('confirmations', 0)
-    .order('created_at', { ascending: false })
-    .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+  const buildQuery = () =>
+    client
+      .from('road_events')
+      .select('*')
+      .gt('expires_at', nowIso)
+      .gte('confirmations', 0)
+      .order('created_at', { ascending: false })
+      .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+
+  let { data, error } = await buildQuery().eq('is_hidden', false);
+  if (error && isMissingHiddenColumn(error)) {
+    ({ data, error } = await buildQuery());
+  }
 
   if (error) {
     throw new Error('Не вдалося завантажити активні події на дорогах. Спробуйте ще раз.');
@@ -138,42 +198,57 @@ export async function fetchActiveRoadEvents(): Promise<RoadEvent[]> {
 }
 
 /**
- * Публікує подію на 4 години й нараховує водію +15 балів.
- * Вставка та нарахування балів виконуються атомарно у RPC create_road_event.
+ * Публікує подію на 4 години через серверний API-шлюз /api/events.
+ * Сервер перевіряє honeypot, rate limit (3 події / 60 хв), spam-фільтр
+ * і time-to-submit, а далі атомарно створює подію та нараховує +15 балів
+ * у RPC create_road_event.
  */
 export async function createRoadEvent(
   input: CreateRoadEventInput,
 ): Promise<CreateRoadEventResult> {
-  const client = getSupabaseClient();
   const safeComment = input.comment.trim().slice(0, MAX_ROAD_EVENT_COMMENT_LENGTH);
 
-  const { data, error } = await client
-    .rpc('create_road_event', {
-      p_type: input.type,
-      p_lat: input.lat,
-      p_lng: input.lng,
-      p_comment: safeComment.length > 0 ? safeComment : null,
-      p_device_id: input.deviceId,
-    })
-    .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
-
-  if (error) {
+  let response: Response;
+  try {
+    response = await fetch('/api/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: input.type,
+        lat: input.lat,
+        lng: input.lng,
+        comment: safeComment,
+        deviceId: input.deviceId,
+        formOpenedAt: input.formOpenedAt,
+        website_url: input.websiteUrl ?? '',
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
     throw new Error('Не вдалося опублікувати подію. Перевірте з’єднання та спробуйте ще раз.');
   }
 
-  const row = extractRow<CreateRoadEventRow>(data);
-  const event = mapRoadEventRow(row?.event);
-  if (!row || !event) {
+  const payload: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const message =
+      isRecord(payload) && typeof payload.error === 'string' && payload.error.trim()
+        ? payload.error
+        : 'Не вдалося опублікувати подію. Спробуйте ще раз.';
+    throw new Error(message);
+  }
+
+  if (!isRecord(payload) || !isRecord(payload.event)) {
     throw new Error('База даних повернула некоректну відповідь. Спробуйте опублікувати ще раз.');
   }
 
-  const driver = mapDriverProfileRow(row.driver, input.deviceId);
-
   return {
-    event,
-    driver,
+    event: payload.event as unknown as RoadEvent,
+    driver: (payload.driver as DriverProfile | null | undefined) ?? null,
     pointsAwarded:
-      toNonNegativeInt(row.points_awarded) > 0 ? toNonNegativeInt(row.points_awarded) : POINTS_FOR_ROAD_EVENT,
+      toNonNegativeInt(payload.pointsAwarded) > 0
+        ? toNonNegativeInt(payload.pointsAwarded)
+        : POINTS_FOR_ROAD_EVENT,
   };
 }
 
@@ -214,4 +289,41 @@ export async function voteRoadEvent(
     hidden,
     alreadyVoted: Boolean(row?.already_voted),
   };
+}
+
+interface FlagRoadEventRow {
+  reports_flag?: number | string | null;
+  is_hidden?: boolean | null;
+  hidden?: boolean | null;
+}
+
+/**
+ * Скарга на живу подію: збільшує reports_flag і після 3 скарг автоматично
+ * позначає подію is_hidden = true (RPC flag_road_event).
+ */
+export async function flagRoadEvent(eventId: number): Promise<FlagRoadEventResult> {
+  if (hasFlaggedEvent(eventId)) {
+    throw new Error('Ви вже скаржилися на цю подію.');
+  }
+
+  const client = getSupabaseClient();
+  const { data, error } = await client
+    .rpc('flag_road_event', { p_event_id: eventId })
+    .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+
+  if (error) {
+    throw new Error('Не вдалося надіслати скаргу. Перевірте з’єднання та спробуйте ще раз.');
+  }
+
+  const row = extractRow<FlagRoadEventRow>(data);
+  if (!row) {
+    throw new Error('База даних повернула некоректну відповідь. Спробуйте ще раз.');
+  }
+
+  const reportsFlag = toNonNegativeInt(row.reports_flag);
+  const hidden =
+    Boolean(row.is_hidden) || Boolean(row.hidden) || reportsFlag >= REPORTS_HIDE_THRESHOLD;
+
+  markEventFlagged(eventId);
+  return { reportsFlag, hidden };
 }

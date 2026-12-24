@@ -37,8 +37,10 @@ import {
   markReportHelpful,
   validateNickname,
 } from '@/services/gamificationService';
-import type { SubmitReportResult } from '@/services/ratingsService';
+import { flagRoadReport, type SubmitReportResult } from '@/services/ratingsService';
 import { formatDistance } from '@/services/routingService';
+import { getFlaggedReportIds } from '@/utils/moderation';
+import { validateCommentSpam } from '@/utils/spamFilter';
 import type { DriverProfile } from '@/types/gamification';
 import {
   MAX_REPORT_COMMENT_LENGTH,
@@ -59,7 +61,13 @@ interface RoadDrawerProps {
   onClose: () => void;
   onSubmit: (
     roadId: string,
-    input: { rating: number; tags: ReportTag[]; comment: string },
+    input: {
+      rating: number;
+      tags: ReportTag[];
+      comment: string;
+      formOpenedAt: number;
+      websiteUrl?: string;
+    },
   ) => Promise<SubmitReportResult>;
   /** Зберігає позивний водія для таблиці лідерів. */
   onSaveNickname: (nickname: string) => Promise<DriverProfile>;
@@ -162,10 +170,17 @@ export default function RoadDrawer({
   const [hoveredStars, setHoveredStars] = useState(0);
   const [selectedTags, setSelectedTags] = useState<ReportTag[]>([]);
   const [comment, setComment] = useState('');
+  const [websiteUrl, setWebsiteUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [cooldownRemainingMs, setCooldownRemainingMs] = useState(0);
+  const formOpenedAtRef = useRef<number>(0);
+
+  // Фіксуємо час відкриття форми для перевірки time-to-submit на сервері.
+  useEffect(() => {
+    formOpenedAtRef.current = Date.now();
+  }, [roadId]);
 
   // Гейміфікація: нагорода за відгук, позивний і голоси «Актуально».
   const [lastAward, setLastAward] = useState<LastAward | null>(null);
@@ -179,6 +194,11 @@ export default function RoadDrawer({
   );
   const [votingReportId, setVotingReportId] = useState<number | null>(null);
   const [helpfulError, setHelpfulError] = useState<string | null>(null);
+  const [flaggedReportIds, setFlaggedReportIds] = useState<ReadonlySet<number>>(() =>
+    typeof window === 'undefined' ? new Set<number>() : new Set(getFlaggedReportIds()),
+  );
+  const [flaggingReportId, setFlaggingReportId] = useState<number | null>(null);
+  const [flagError, setFlagError] = useState<string | null>(null);
   const [shareFeedback, setShareFeedback] = useState<
     | { kind: 'success'; message: string }
     | { kind: 'manual'; message: string; url: string }
@@ -199,6 +219,7 @@ export default function RoadDrawer({
     refresh: refreshReports,
     prependReport,
     applyHelpfulVotes,
+    removeReport,
   } = useRoadReports(roadId);
 
   const resetTimerRef = useRef<number | null>(null);
@@ -306,6 +327,12 @@ export default function RoadDrawer({
       return;
     }
 
+    const spamCheck = validateCommentSpam(comment, MAX_REPORT_COMMENT_LENGTH);
+    if (!spamCheck.ok) {
+      setSubmitError(spamCheck.error ?? 'Коментар містить заборонений вміст.');
+      return;
+    }
+
     setIsSubmitting(true);
     setSubmitError(null);
 
@@ -314,15 +341,19 @@ export default function RoadDrawer({
         rating: selectedStars,
         tags: selectedTags,
         comment: comment.trim(),
+        formOpenedAt: formOpenedAtRef.current,
+        websiteUrl,
       });
 
       markRoadRated(roadId);
+      formOpenedAtRef.current = Date.now();
       setCooldownRemainingMs(getRatingCooldownRemainingMs(roadId));
       setJustSubmitted(true);
       setSelectedStars(0);
       setHoveredStars(0);
       setSelectedTags([]);
       setComment('');
+      setWebsiteUrl('');
       setNicknameSaved(false);
       setNicknameError(null);
       setLastAward({
@@ -466,6 +497,33 @@ export default function RoadDrawer({
       );
     } finally {
       setVotingReportId(null);
+    }
+  }
+
+  async function handleFlagReport(report: RoadReport): Promise<void> {
+    if (flaggingReportId !== null || flaggedReportIds.has(report.id)) return;
+
+    setFlaggingReportId(report.id);
+    setFlagError(null);
+
+    try {
+      const result = await flagRoadReport(report.id);
+      setFlaggedReportIds((previous) => {
+        const next = new Set(previous);
+        next.add(report.id);
+        return next;
+      });
+      if (result.hidden) {
+        removeReport(report.id);
+      }
+    } catch (error: unknown) {
+      setFlagError(
+        error instanceof Error
+          ? error.message
+          : 'Не вдалося надіслати скаргу. Спробуйте ще раз.',
+      );
+    } finally {
+      setFlaggingReportId(null);
     }
   }
 
@@ -631,6 +689,19 @@ export default function RoadDrawer({
         )}
 
         <form onSubmit={handleSubmit} className="mt-5" noValidate>
+          <div style={{ display: 'none' }} aria-hidden="true">
+            <label htmlFor="road-report-website-url">Ваш веб-сайт</label>
+            <input
+              id="road-report-website-url"
+              name="website_url"
+              type="text"
+              value={websiteUrl}
+              onChange={(event) => setWebsiteUrl(event.target.value)}
+              tabIndex={-1}
+              autoComplete="off"
+            />
+          </div>
+
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h3 className="text-sm font-bold text-slate-900">Оцінити ділянку</h3>
             <span className="text-[11px] text-slate-400">1 — жахливо, 5 — ідеально</span>
@@ -923,6 +994,8 @@ export default function RoadDrawer({
                   const isVoting = votingReportId === report.id;
                   const isHelpfulDisabled =
                     isOwn || isVoted || isVoting || votingReportId !== null || !supabaseStatus.configured;
+                  const isFlagged = flaggedReportIds.has(report.id);
+                  const isFlagging = flaggingReportId === report.id;
 
                   return (
                     <li
@@ -990,50 +1063,75 @@ export default function RoadDrawer({
                         <p className="mt-1.5 text-[11px] italic text-slate-400">Без коментаря</p>
                       )}
 
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleHelpfulVote(report)}
+                            disabled={isHelpfulDisabled}
+                            aria-pressed={isVoted}
+                            aria-label={
+                              isOwn
+                                ? 'Не можна підтверджувати актуальність власного відгуку'
+                                : isVoted
+                                  ? 'Ви вже підтвердили актуальність цього відгуку'
+                                  : 'Позначити відгук актуальним'
+                            }
+                            title={
+                              isOwn
+                                ? 'Не можна підтверджувати власний відгук'
+                                : isVoted
+                                  ? 'Дякуємо за підтвердження!'
+                                  : 'Відгук актуальний? Підтвердьте це'
+                            }
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed ${
+                              isVoted
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50'
+                            }`}
+                          >
+                            {isVoting ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <ThumbsUp
+                                className={`h-3 w-3 ${isVoted ? 'fill-current' : ''}`}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>Актуально</span>
+                            {report.helpfulVotes > 0 && (
+                              <span className="tabular-nums">· {report.helpfulVotes}</span>
+                            )}
+                          </button>
+                          {isVoted && (
+                            <span className="text-[10px] font-medium text-emerald-600">
+                              Дякуємо!
+                            </span>
+                          )}
+                        </div>
                         <button
                           type="button"
-                          onClick={() => void handleHelpfulVote(report)}
-                          disabled={isHelpfulDisabled}
-                          aria-pressed={isVoted}
+                          onClick={() => void handleFlagReport(report)}
+                          disabled={isFlagged || isFlagging || flaggingReportId !== null}
                           aria-label={
-                            isOwn
-                              ? 'Не можна підтверджувати актуальність власного відгуку'
-                              : isVoted
-                                ? 'Ви вже підтвердили актуальність цього відгуку'
-                                : 'Позначити відгук актуальним'
+                            isFlagged
+                              ? 'Ви вже поскаржилися на цей відгук'
+                              : 'Поскаржитися на цей відгук'
                           }
-                          title={
-                            isOwn
-                              ? 'Не можна підтверджувати власний відгук'
-                              : isVoted
-                                ? 'Дякуємо за підтвердження!'
-                                : 'Відгук актуальний? Підтвердьте це'
-                          }
-                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed ${
-                            isVoted
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                              : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50'
+                          title={isFlagged ? 'Скаргу вже надіслано' : 'Поскаржитись на відгук'}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 disabled:cursor-not-allowed ${
+                            isFlagged
+                              ? 'border-slate-200 bg-slate-100 text-slate-400'
+                              : 'border-rose-200 bg-white text-rose-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-60'
                           }`}
                         >
-                          {isVoting ? (
+                          {isFlagging ? (
                             <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           ) : (
-                            <ThumbsUp
-                              className={`h-3 w-3 ${isVoted ? 'fill-current' : ''}`}
-                              aria-hidden="true"
-                            />
+                            <span aria-hidden="true">🚩</span>
                           )}
-                          <span>Актуально</span>
-                          {report.helpfulVotes > 0 && (
-                            <span className="tabular-nums">· {report.helpfulVotes}</span>
-                          )}
+                          <span>{isFlagged ? 'Скаргу надіслано' : 'Поскаржитись'}</span>
                         </button>
-                        {isVoted && (
-                          <span className="text-[10px] font-medium text-emerald-600">
-                            Дякуємо!
-                          </span>
-                        )}
                       </div>
                     </li>
                   );
@@ -1045,6 +1143,14 @@ export default function RoadDrawer({
                   className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] font-medium text-red-700"
                 >
                   {helpfulError}
+                </p>
+              )}
+              {flagError && (
+                <p
+                  role="alert"
+                  className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] font-medium text-red-700"
+                >
+                  {flagError}
                 </p>
               )}
             </>

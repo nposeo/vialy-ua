@@ -17,6 +17,8 @@ export interface RoadReportsState {
   prependReport: (report: RoadReport) => void;
   /** Оновлює лічильник «Актуально» для відгуку після успішного голосування. */
   applyHelpfulVotes: (reportId: number, helpfulVotes: number) => void;
+  /** Прибирає відгук зі списку (наприклад, після 3 скарг і автоскриття). */
+  removeReport: (reportId: number) => void;
 }
 
 /**
@@ -80,5 +82,13 @@ export function useRoadReports(roadId: string): RoadReportsState {
     );
   }, []);
 
-  return { reports, isLoading, error, refresh, prependReport, applyHelpfulVotes };
+  const removeReport = useCallback((reportId: number) => {
+    setReports((previous) =>
+      previous.some((item) => item.id === reportId)
+        ? previous.filter((item) => item.id !== reportId)
+        : previous,
+    );
+  }, []);
+
+  return { reports, isLoading, error, refresh, prependReport, applyHelpfulVotes, removeReport };
 }

@@ -11,6 +11,7 @@ import type {
   Popup,
 } from 'maplibre-gl';
 import type { CamerasData } from '@/types/camera';
+import { hasFlaggedEvent } from '@/utils/moderation';
 import {
   getRoadEventTypeMeta,
   isRoadEventActive,
@@ -48,6 +49,8 @@ interface MapCanvasProps {
   roadEvents: RoadEvent[];
   /** Голос за подію: «Актуально» або «Вже чисто». Повертає оновлену подію або null, якщо її приховано. */
   onVoteRoadEvent: (eventId: number, vote: RoadEventVote) => Promise<RoadEvent | null>;
+  /** Скарга на подію: збільшує reports_flag і після 3 скарг приховує подію. */
+  onFlagRoadEvent: (eventId: number) => Promise<{ reportsFlag: number; hidden: boolean }>;
   /** Повідомляє батьківському компоненту актуальний центр карти (для вибору точки без GPS). */
   onMapCenterChange?: (center: MapPoint) => void;
   onRoadsLoaded: (data: RoadsData) => void;
@@ -718,7 +721,10 @@ function formatEventRemaining(expiresAt: string): string {
 interface EventPopupRenderOptions {
   disabled: boolean;
   errorMessage: string | null;
+  flagged: boolean;
+  flagging: boolean;
   onVote: (vote: RoadEventVote) => void;
+  onFlag: () => void;
 }
 
 function renderEventPopupContent(
@@ -782,6 +788,26 @@ function renderEventPopupContent(
 
   actions.append(confirmButton, cleanButton);
   root.appendChild(actions);
+
+  const footer = document.createElement('div');
+  footer.className = 'vialy-event-popup__footer';
+
+  const flagButton = document.createElement('button');
+  flagButton.type = 'button';
+  flagButton.className = 'vialy-event-popup__flag';
+  flagButton.textContent = options.flagged
+    ? '🚩 Скаргу надіслано'
+    : options.flagging
+      ? '⏳ Надсилаємо скаргу…'
+      : '🚩 Поскаржитись';
+  flagButton.disabled = options.flagged || options.flagging || options.disabled;
+  flagButton.setAttribute(
+    'aria-label',
+    options.flagged ? 'Ви вже поскаржилися на цю подію' : 'Поскаржитися на цю подію',
+  );
+  flagButton.addEventListener('click', () => options.onFlag());
+  footer.appendChild(flagButton);
+  root.appendChild(footer);
 
   if (options.errorMessage) {
     const error = document.createElement('p');
@@ -899,6 +925,7 @@ export default function MapCanvas({
   destination,
   roadEvents,
   onVoteRoadEvent,
+  onFlagRoadEvent,
   onMapCenterChange,
   onRoadsLoaded,
   onRoadsError,
@@ -937,6 +964,7 @@ export default function MapCanvas({
     destination,
     roadEvents,
     onVoteRoadEvent,
+    onFlagRoadEvent,
     onMapCenterChange,
     onRoadsLoaded,
     onRoadsError,
@@ -960,6 +988,7 @@ export default function MapCanvas({
       destination,
       roadEvents,
       onVoteRoadEvent,
+      onFlagRoadEvent,
       onMapCenterChange,
       onRoadsLoaded,
       onRoadsError,
@@ -985,6 +1014,8 @@ export default function MapCanvas({
 
       let currentEvent = event;
       let voting = false;
+      let flagging = false;
+      let flagged = hasFlaggedEvent(event.id);
       const content = document.createElement('div');
       content.className = 'vialy-event-popup';
 
@@ -1000,10 +1031,12 @@ export default function MapCanvas({
 
       const render = (errorMessage?: string | null) => {
         renderEventPopupContent(content, currentEvent, {
-          disabled: voting,
+          disabled: voting || flagging,
           errorMessage: errorMessage ?? null,
+          flagged,
+          flagging,
           onVote: (vote) => {
-            if (voting) return;
+            if (voting || flagging) return;
             voting = true;
             render();
             void latestRef.current
@@ -1023,6 +1056,30 @@ export default function MapCanvas({
                   cause instanceof Error
                     ? cause.message
                     : 'Не вдалося зберегти голос. Спробуйте ще раз.';
+                if (eventPopupRef.current?.popup === popup) render(message);
+              });
+          },
+          onFlag: () => {
+            if (voting || flagging || flagged) return;
+            flagging = true;
+            render();
+            void latestRef.current
+              .onFlagRoadEvent(currentEvent.id)
+              .then((result) => {
+                flagging = false;
+                flagged = true;
+                if (result.hidden) {
+                  if (eventPopupRef.current?.popup === popup) closeCameraPopup();
+                  return;
+                }
+                if (eventPopupRef.current?.popup === popup) render();
+              })
+              .catch((cause: unknown) => {
+                flagging = false;
+                const message =
+                  cause instanceof Error
+                    ? cause.message
+                    : 'Не вдалося надіслати скаргу. Спробуйте ще раз.';
                 if (eventPopupRef.current?.popup === popup) render(message);
               });
           },

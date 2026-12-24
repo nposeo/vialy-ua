@@ -48,21 +48,22 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 ### Налаштування Supabase
 
 1. Створіть безкоштовний проєкт на [supabase.com](https://supabase.com/).
-2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграцію `supabase/migrations/20261222_gamification.sql` (етап 5) та `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події). Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему.
+2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події) та **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття). Міграція етапу 9 ідемпотентна та сумісна з частково створеними об'єктами; без неї не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів). Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему.
 3. Скопіюйте **Project URL** і **publishable/anon key** у `.env.local`.
 4. Перезапустіть `npm run dev`.
 
 Скрипт створює:
 
 - `road_ratings` — середній рейтинг і кількість відгуків для кожної ділянки;
-- `road_reports` — окремі відгуки (зірки, теги, коментар, час, автор `device_id` / `author_nickname`, лічильник `helpful_votes`);
+- `road_reports` — окремі відгуки (зірки, теги, коментар, час, автор `device_id` / `author_nickname`, лічильник `helpful_votes`, `reports_flag` і `is_hidden` для модерації);
 - `driver_profiles` — анонімні профілі водіїв (`device_id`, `nickname`, `points`, `weekly_points`, `reports_count`, `helpful_votes`, `week_start`);
 - `report_helpful_votes` — облік підтверджень «Актуально» (один голос на пристрій для кожного відгуку);
-- `road_events` — живі події на дорогах (ремонт, ожеледиця, мобільний пост, ДТП, небезпечна яма) з координатами, коментарем до 100 символів, лічильником `confirmations` і терміном дії `expires_at` (4 години);
+- `road_events` — живі події на дорогах (ремонт, ожеледиця, мобільний пост, ДТП, небезпечна яма) з координатами, коментарем до 100 символів, лічильником `confirmations`, терміном дії `expires_at` (4 години), а також `reports_flag` і `is_hidden`;
 - `road_event_votes` — голоси «👍 Актуально» / «👎 Вже чисто» за події (один голос на пристрій для кожної події);
+- `spam_logs` — журнал спроб для rate limiting (`client_hash` = SHA-256 від IP і `device_id`, `action_type`, `created_at`); закритий для прямого доступу anon;
 - стартові оцінки для чотирьох демонстраційних трас;
-- RPC `submit_road_report` (додає відгук, перераховує рейтинг і нараховує бали), `get_recent_road_reports`, `get_or_create_driver_profile`, `update_driver_nickname`, `mark_report_helpful`, `get_weekly_leaderboard`, `create_road_event` (публікує подію на 4 години й нараховує водію +15 балів), `vote_road_event` (голос за подію: «Актуально» — `confirmations + 1` і `+1 год`, «Вже чисто» — `confirmations - 1`, від'ємне значення ховає подію);
-- RLS-політики: анонімний клієнт може лише читати `road_ratings`/`road_reports`/активні `road_events` і викликати RPC; таблиці профілів і голосів закриті та доступні лише через `security definer` функції.
+- RPC `submit_road_report` (додає відгук, перераховує рейтинг і нараховує бали), `get_recent_road_reports` (повертає лише не приховані відгуки), `get_or_create_driver_profile`, `update_driver_nickname`, `mark_report_helpful`, `get_weekly_leaderboard`, `create_road_event` (публікує подію на 4 години й нараховує водію +15 балів), `vote_road_event` (голос за подію: «Актуально» — `confirmations + 1` і `+1 год`, «Вже чисто» — `confirmations - 1`, від'ємне значення ховає подію), `consume_spam_slot` (атомарний ліміт дій за 60 хвилин), `flag_road_report` і `flag_road_event` (скарга +1, після 3 скарг автоматично `is_hidden = true`);
+- RLS-політики: анонімний клієнт може лише читати `road_ratings`, не приховані `road_reports` і активні не приховані `road_events` та викликати RPC; `driver_profiles`, `report_helpful_votes`, `road_event_votes`, `spam_logs` закриті та доступні лише через `security definer` функції.
 
 > Якщо в проєкті залишилися таблиці з ранньої чернетки (колонка `score` замість `rating`, `uuid` id, зовнішній ключ `road_reports.road_id → road_ratings`), скрипт визначає це за колонкою `score` і перебудовує обидві таблиці під актуальну структуру. На актуальній схемі цей блок не виконується, тому дані водіїв зберігаються. Без виконаного скрипта читання відгуків і надсилання оцінок завершуватимуться помилкою.
 
@@ -95,6 +96,7 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 | `npm run start` | Запуск продакшн-збірки |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Перевірка TypeScript (`tsc --noEmit`) |
+| `npm test` | Юніт-тести (`node --test`): фільтр спаму, honeypot, time-to-submit, `client_hash`, localStorage-захист скарг |
 | `node scripts/process_roads.js` | Перегенерація `public/roads.geojson` з `raw_ua_roads.geojson` (фільтр М/Н/Р/Т, об'єднання у сегменти 5–15 км, спрощення, стиснення) |
 
 ## Можливості
@@ -150,6 +152,12 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
   - **`/roads/[ref]`** — динамічна SSR-сторінка траси з підтримкою кирилиці в URL (наприклад, `/roads/%D0%9C-05`) і латинських синонімів `M/H/P/T`. `generateMetadata` повертає заголовок `Стан траси {ref} ({roadName}) сьогодні — Оцінка {rating}/5, ями та відгуки | Vialy UA`, опис `Актуальний стан покриття траси {ref} за відгуками водіїв ({totalReports} оцінок). Перевірте ділянки з ямами, камери автофіксації та побудуйте маршрут в об'їзд.`, canonical і `openGraph.images` на `/api/og?road={id першого сегмента}`. Контент: хлібні крихти `Головна (Карта) → Всі траси → Траса {ref}`, `<h1>Стан траси {ref} — {roadName}</h1>`, зведена картка (кольоровий рейтинг, кількість оцінок, ділянок і критичних сегментів, статус покриття), CTA **«🗺️ Відкрити трасу {ref} на інтерактивній карті»** (`/?ref={ref}` — карта `fitBounds`-ить усі сегменти траси), повний список сегментів із рейтингом ⭐, кількістю відгуків і кнопкою **«Оцінити ділянку»** (`/?road={id}` — відкриває `RoadDrawer`), стрічка останніх відгуків по всіх сегментах траси (позивний, ранг, оцінка, теги, коментар, дата, «Актуально») та JSON-LD `@graph` із `WebPage`, `BreadcrumbList`, `Product` і `AggregateRating`.
   - **Навігація з карти**: у шапці панелі пошуку — кнопка **«📋 Список трас»** (`/roads`), а на карті підтримуються deep links `?ref={ref}` (фокус на всю трасу) та `?road={id}` (конкретна ділянка).
   - **`/sitemap.xml`** (`src/app/sitemap.ts`) містить `/` (priority 1.0), `/roads` (0.9) та всі 682 сторінки `/roads/{ref}` (0.8, `changeFrequency: 'daily'`); **`/robots.txt`** (`src/app/robots.ts`) дозволяє обхід усього сайту та вказує `Sitemap`. Базовий домен береться з `NEXT_PUBLIC_SITE_URL` → `VERCEL_PROJECT_PRODUCTION_URL` → `VERCEL_URL` → локальний fallback (`src/lib/siteUrl.ts`).
+- **Антиспам і народна модерація** (етап 9):
+  - створення оцінок і живих подій проходить через серверні Next.js API-маршрути **`POST /api/reports`** і **`POST /api/events`** (клієнт більше не викликає `submit_road_report` / `create_road_event` напряму);
+  - на кожному запиті перевіряються: **honeypot** `website_url` (приховане поле `display: none`, `tabIndex={-1}`, `autoComplete="off"`; якщо заповнене — сервер тихо відповідає `200 OK` без запису), **time-to-submit** (форма, заповнена швидше ніж за 1,5 с, відхиляється), **фільтр спаму** (`src/utils/spamFilter.ts` блокує URL, домени `.com`/`.ua`, `t.me`, `@`, номери телефонів, нецензурну лексику, спам-рекламу та повторювані символи на кшталт `аааааааа`/`111111` — для коментарів і позивних) і **rate limiting**: не більше **5 оцінок** і **3 подій** за **60 хвилин** з одного `client_hash` (SHA-256 від IP із `x-forwarded-for` та `device_id`); при перевищенні — `429` з повідомленням *«Забагато запитів. Спробуйте пізніше»*;
+  - **«🚩 Поскаржитись»** у списку відгуків картки ділянки та в попапі живої події на карті збільшує `reports_flag` через RPC `flag_road_report` / `flag_road_event`; повторне натискання з того самого пристрою блокується через `localStorage` (`vialy:flagged-reports`, `vialy:flagged-events`);
+  - після **3 скарг** запис автоматично отримує `is_hidden = true` (подія додатково завершується `expires_at = now()`) і миттєво зникає з карти, попапа та списку відгуків; приховані відгуки не повертають ані RLS-політики, ані `get_recent_road_reports`, ані SEO-сторінки `/roads/[ref]`;
+  - усі повідомлення про помилки валідації та скарги — українською.
 - **Адаптивність**: мобільний-first; панель пошуку й картка ділянки на смартфоні займають нижню частину екрана, на десктопі — бічні панелі. Легенда та елементи керування картою не перекриваються.
 - **PWA та офлайн-режим**: застосунок встановлюється на головний екран Android та iOS і відкривається в standalone-режимі без рамок браузера; плашка встановлення сама визначає платформу, а закриття запам’ятовується на 7 днів. `roads.geojson`, статика, стиль карти та переглянуті тайли (до 200) кешуються Service Worker, тож карта з оцінками трас відкривається й за слабкого або відсутнього інтернету.
 - Стани завантаження (скелетони), помилки з кнопкою «Спробувати ще раз», доступні ролі (`combobox`, `listbox`, `radiogroup`, `dialog`, `alert`, `status`).
@@ -238,6 +246,11 @@ supabase/
   migrations/
     20261222_gamification.sql   # міграція етапу 5 для вже налаштованої бази
     20261223_road_events.sql    # міграція етапу 7: живі події, голоси, RPC
+    20261224_antispam_moderation.sql # міграція етапу 9: spam_logs, rate limit, скарги, автоскриття
+tests/
+  antiSpam.test.mjs             # honeypot, time-to-submit, client_hash, normalizeDeviceId
+  spamFilter.test.mjs           # URL/телефони/лайка/реклама/повтори, позивні
+  moderation.test.mjs           # localStorage-захист повторних скарг
 scripts/
   copy-maplibre-worker.mjs      # postinstall-копіювання воркера
   process_roads.js              # фільтрація, об'єднання, спрощення та стиснення доріг
@@ -254,7 +267,9 @@ src/
     api/og/route.tsx            # GET /api/og?road={id}: динамічна OpenGraph-картинка 1200×630
     api/geocode/route.ts        # GET /api/geocode?q=...: серверний проксі Photon із резервом Nominatim
     api/route/route.ts          # GET /api/route?lon1=&lat1=&lon2=&lat2=: серверний проксі OSRM
-    globals.css                 # Tailwind, анімації, стилі маркерів/контролів/плашки PWA
+    api/reports/route.ts        # POST /api/reports: honeypot, time-to-submit, ліміт 5/год, спам-фільтр, submit_road_report
+    api/events/route.ts         # POST /api/events: honeypot, time-to-submit, ліміт 3/год, спам-фільтр, create_road_event
+    globals.css                 # Tailwind, анімації, стилі маркерів/контролів/плашки PWA/попапа подій
   components/
     HomeClient.tsx              # клієнтський стан застосунку: дороги, маршрути, оцінки, події, ?road, ?ref
     MapCanvas.tsx               # MapLibre: зум-шари доріг і підписи ref, маршрути, камери, події, flyTo/fitBounds
@@ -273,6 +288,8 @@ src/
     useRoadReports.ts           # останні відгуки, стани завантаження/помилки
   lib/
     supabase.ts                 # клієнт Supabase + перевірка публічних ключів
+    antiSpam.ts                 # honeypot, time-to-submit, IP клієнта, client_hash, device_id
+    spamRateLimit.ts            # атомарний ліміт через RPC consume_spam_slot + резервний шлях
     ratingCooldown.ts           # антиспам localStorage (1 година)
     fuelCalculator.ts           # розрахунок пального, дефолтні ціни, localStorage-сховище
     roadsCatalog.ts             # серверне читання public/roads.geojson для метаданих/OG/SEO
@@ -291,6 +308,9 @@ src/
     event.ts                    # типи живих подій, метадані емодзі, попередження маршруту
     gamification.ts             # типи профілю водія, рангів і таблиці лідерів
     road.ts                     # типи, кольори та підписи рейтингів
+  utils/
+    spamFilter.ts               # фільтр спаму для коментарів і позивних (клієнт + сервер)
+    moderation.ts               # поріг автоскриття (3) і localStorage-захист повторних скарг
 ```
 
 ## Як оцінюється маршрут

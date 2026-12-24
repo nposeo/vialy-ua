@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Loader2, MapPin, X } from 'lucide-react';
 import { supabaseStatus } from '@/lib/supabase';
+import { validateCommentSpam } from '@/utils/spamFilter';
 import {
   MAX_ROAD_EVENT_COMMENT_LENGTH,
   ROAD_EVENT_TYPES,
@@ -20,6 +21,8 @@ interface AddEventModalProps {
     lat: number;
     lng: number;
     comment: string;
+    formOpenedAt: number;
+    websiteUrl?: string;
   }) => Promise<{ pointsAwarded: number }>;
 }
 
@@ -29,6 +32,7 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
   const [isOpen, setIsOpen] = useState(false);
   const [selectedType, setSelectedType] = useState<RoadEventType | null>(null);
   const [comment, setComment] = useState('');
+  const [websiteUrl, setWebsiteUrl] = useState('');
   const [locationMode, setLocationMode] = useState<LocationMode>('locating');
   const [gpsCoords, setGpsCoords] = useState<MapPoint | null>(null);
   const [locationMessage, setLocationMessage] = useState<string | null>(null);
@@ -39,6 +43,7 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
   const closeTimerRef = useRef<number | null>(null);
   const publishingRef = useRef(false);
   const locateRequestRef = useRef(0);
+  const formOpenedAtRef = useRef<number>(0);
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -100,6 +105,8 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
     clearCloseTimer();
     setSelectedType(null);
     setComment('');
+    setWebsiteUrl('');
+    formOpenedAtRef.current = Date.now();
     setError(null);
     setSuccessPoints(null);
     setIsPublishing(false);
@@ -161,6 +168,13 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
       return;
     }
 
+    const safeComment = comment.trim().slice(0, MAX_ROAD_EVENT_COMMENT_LENGTH);
+    const spamCheck = validateCommentSpam(safeComment, MAX_ROAD_EVENT_COMMENT_LENGTH);
+    if (!spamCheck.ok) {
+      setError(spamCheck.error ?? 'Коментар містить заборонений вміст.');
+      return;
+    }
+
     publishingRef.current = true;
     setIsPublishing(true);
     setError(null);
@@ -170,9 +184,13 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
         type: selectedType,
         lat: point.lat,
         lng: point.lng,
-        comment: comment.trim().slice(0, MAX_ROAD_EVENT_COMMENT_LENGTH),
+        comment: safeComment,
+        formOpenedAt: formOpenedAtRef.current,
+        websiteUrl,
       });
       succeeded = true;
+      setWebsiteUrl('');
+      formOpenedAtRef.current = Date.now();
       setSuccessPoints(result.pointsAwarded);
       clearCloseTimer();
       closeTimerRef.current = window.setTimeout(() => {
@@ -199,6 +217,7 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
     mapCenter,
     onPublish,
     selectedType,
+    websiteUrl,
   ]);
 
   const isCenterMode = isOpen && locationMode === 'center';
@@ -328,6 +347,19 @@ export default function AddEventModal({ mapCenter, onPublish }: AddEventModalPro
 
                   {!isMinimized && (
                     <div id="add-event-form">
+                  <div style={{ display: 'none' }} aria-hidden="true">
+                    <label htmlFor="add-event-website-url">Ваш веб-сайт</label>
+                    <input
+                      id="add-event-website-url"
+                      name="website_url"
+                      type="text"
+                      value={websiteUrl}
+                      onChange={(event) => setWebsiteUrl(event.target.value)}
+                      tabIndex={-1}
+                      autoComplete="off"
+                    />
+                  </div>
+
                   <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/90 p-3">
                     <div className="flex items-start gap-2">
                       {locationMode === 'locating' ? (

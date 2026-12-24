@@ -389,6 +389,7 @@ async function fetchLatestRoadReports(
         'id, road_id, rating, tags, comment, created_at, author_nickname, helpful_votes',
       )
       .in('road_id', roadIds)
+      .eq('is_hidden', false)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(LATEST_REPORTS_LIMIT)

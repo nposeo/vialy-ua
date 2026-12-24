@@ -3,6 +3,11 @@ import {
   mapDriverProfileRow,
   type DriverProfileRow,
 } from '@/services/gamificationService';
+import {
+  hasFlaggedReport,
+  markReportFlagged,
+  REPORTS_HIDE_THRESHOLD,
+} from '@/utils/moderation';
 import type { DriverProfile } from '@/types/gamification';
 import {
   MAX_REPORT_COMMENT_LENGTH,
@@ -51,6 +56,15 @@ export interface SubmitReportInput {
   comment: string;
   /** Анонімний UUID пристрою для нарахування балів (необов'язковий). */
   deviceId?: string | null;
+  /** Час відкриття форми (мс) для перевірки time-to-submit на сервері. */
+  formOpenedAt?: number;
+  /** Приховане поле honeypot, яке заповнюють лише боти. */
+  websiteUrl?: string;
+}
+
+export interface FlagReportResult {
+  reportsFlag: number;
+  hidden: boolean;
 }
 
 export interface SubmitReportResult {
@@ -158,38 +172,24 @@ export async function fetchRecentReports(roadId: string): Promise<RoadReport[]> 
   return ((data ?? []) as RoadReportRow[]).map(mapReportRow);
 }
 
+function extractRpcRow<T>(data: unknown): T | null {
+  if (Array.isArray(data)) return (data[0] as T | undefined) ?? null;
+  return data && typeof data === 'object' ? (data as T) : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
- * Зберігає новий відгук, атомарно перераховує середній рейтинг у базі
- * та нараховує бали водію за device_id (+10 за відгук, +20 — за першу
- * оцінку ділянки).
- *
- * Уся робота виконується у PostgreSQL-функції submit_road_report
- * (див. supabase/schema.sql): вставка в road_reports + upsert у road_ratings
- * за формулою (старий_рейтинг × стара_кількість + нова_оцінка) / (стара_кількість + 1)
- * + оновлення driver_profiles. Це виключає гонки між водіями.
+ * Перетворює відповідь RPC submit_road_report у SubmitReportResult.
+ * Використовується і серверним API-маршрутом /api/reports.
  */
-export async function submitRoadReport(input: SubmitReportInput): Promise<SubmitReportResult> {
-  const client = getSupabaseClient();
-
-  const safeRating = Math.min(5, Math.max(1, Math.round(input.rating)));
-  const safeComment = input.comment.trim().slice(0, MAX_REPORT_COMMENT_LENGTH);
-  const safeTags = Array.from(new Set(input.tags)).filter(isReportTag);
-
-  const { data, error } = await client
-    .rpc('submit_road_report', {
-      p_road_id: input.roadId,
-      p_rating: safeRating,
-      p_tags: safeTags,
-      p_comment: safeComment.length > 0 ? safeComment : null,
-      p_device_id: input.deviceId ?? null,
-    })
-    .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
-
-  if (error) {
-    throw new Error('Не вдалося зберегти відгук. Перевірте з’єднання та спробуйте ще раз.');
-  }
-
-  const row = Array.isArray(data) ? (data[0] as SubmitRoadReportRow | undefined) : undefined;
+export function parseSubmitRoadReportResult(
+  data: unknown,
+  deviceId: string | null = null,
+): SubmitReportResult {
+  const row = extractRpcRow<SubmitRoadReportRow>(data);
   const rating = Number(row?.rating);
   const reportsCount = Number(row?.reports_count);
 
@@ -198,7 +198,7 @@ export async function submitRoadReport(input: SubmitReportInput): Promise<Submit
   }
 
   const mappedReport = row.report ? mapReportRow(row.report) : null;
-  const driver = mapDriverProfileRow(row.driver, input.deviceId ?? '');
+  const driver = mapDriverProfileRow(row.driver, deviceId ?? '');
 
   // У відповіді RPC немає author_reports_count для щойно створеного відгуку,
   // тому беремо актуальний ранг і позивний із оновленого профілю водія.
@@ -219,4 +219,103 @@ export async function submitRoadReport(input: SubmitReportInput): Promise<Submit
     pointsAwarded: toNonNegativeInt(row.points_awarded),
     isPioneer: Boolean(row.is_pioneer),
   };
+}
+
+/**
+ * Зберігає новий відгук через серверний API-шлюз /api/reports.
+ * Сервер виконує honeypot, rate limit (5 оцінок / 60 хв), spam-фільтр
+ * і time-to-submit, а далі атомарно оновлює рейтинг через RPC
+ * submit_road_report (вставка в road_reports + upsert у road_ratings
+ * + бали водію: +10 за відгук, +20 — за першу оцінку ділянки).
+ */
+export async function submitRoadReport(input: SubmitReportInput): Promise<SubmitReportResult> {
+  const safeRating = Math.min(5, Math.max(1, Math.round(input.rating)));
+  const safeComment = input.comment.trim().slice(0, MAX_REPORT_COMMENT_LENGTH);
+  const safeTags = Array.from(new Set(input.tags)).filter(isReportTag);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roadId: input.roadId,
+        rating: safeRating,
+        tags: safeTags,
+        comment: safeComment,
+        deviceId: input.deviceId ?? null,
+        formOpenedAt: input.formOpenedAt,
+        website_url: input.websiteUrl ?? '',
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    throw new Error('Не вдалося зберегти відгук. Перевірте з’єднання та спробуйте ще раз.');
+  }
+
+  const payload: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const message =
+      isRecord(payload) && typeof payload.error === 'string' && payload.error.trim()
+        ? payload.error
+        : 'Не вдалося зберегти відгук. Спробуйте ще раз.';
+    throw new Error(message);
+  }
+
+  if (!isRecord(payload)) {
+    throw new Error('База даних повернула некоректну відповідь. Спробуйте надіслати оцінку ще раз.');
+  }
+
+  const rating = Number(payload.rating);
+  const reportsCount = Number(payload.reportsCount);
+  if (!Number.isFinite(rating) || !Number.isFinite(reportsCount)) {
+    throw new Error('База даних повернула некоректну відповідь. Спробуйте надіслати оцінку ще раз.');
+  }
+
+  return {
+    rating: clampRating(rating),
+    reportsCount: Math.max(0, Math.floor(reportsCount)),
+    report: (payload.report as RoadReport | null | undefined) ?? null,
+    driver: (payload.driver as DriverProfile | null | undefined) ?? null,
+    pointsAwarded: toNonNegativeInt(payload.pointsAwarded),
+    isPioneer: Boolean(payload.isPioneer),
+  };
+}
+
+interface FlagRoadReportRow {
+  reports_flag?: number | string | null;
+  is_hidden?: boolean | null;
+  hidden?: boolean | null;
+}
+
+/**
+ * Скарга на відгук: збільшує reports_flag і після 3 скарг автоматично
+ * позначає відгук is_hidden = true (RPC flag_road_report).
+ */
+export async function flagRoadReport(reportId: number): Promise<FlagReportResult> {
+  if (hasFlaggedReport(reportId)) {
+    throw new Error('Ви вже скаржилися на цей відгук.');
+  }
+
+  const client = getSupabaseClient();
+  const { data, error } = await client
+    .rpc('flag_road_report', { p_report_id: reportId })
+    .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+
+  if (error) {
+    throw new Error('Не вдалося надіслати скаргу. Перевірте з’єднання та спробуйте ще раз.');
+  }
+
+  const row = extractRpcRow<FlagRoadReportRow>(data);
+  if (!row) {
+    throw new Error('База даних повернула некоректну відповідь. Спробуйте ще раз.');
+  }
+
+  const reportsFlag = toNonNegativeInt(row.reports_flag);
+  const hidden =
+    Boolean(row.is_hidden) || Boolean(row.hidden) || reportsFlag >= REPORTS_HIDE_THRESHOLD;
+
+  markReportFlagged(reportId);
+  return { reportsFlag, hidden };
 }

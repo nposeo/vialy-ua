@@ -1,4 +1,5 @@
 import { getSupabaseClient } from '@/lib/supabase';
+import { validateNicknameSpam } from '@/utils/spamFilter';
 import type {
   DriverProfile,
   DriverRank,
@@ -166,6 +167,11 @@ export function validateNickname(raw: string): NicknameValidation {
 
   if (value.length > NICKNAME_MAX_LENGTH) {
     return { ok: false, error: 'Позивний не може бути довшим за 24 символи.' };
+  }
+
+  const spam = validateNicknameSpam(value);
+  if (!spam.ok) {
+    return { ok: false, error: spam.error ?? 'Позивний містить заборонений вміст.' };
   }
 
   return { ok: true, value };

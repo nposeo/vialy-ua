@@ -611,6 +611,46 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   background-color: #f1f5f9;
 }
 
+.vialy-event-popup__footer {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 8px;
+}
+
+.vialy-event-popup__flag {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid #fecdd3;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #e11d48;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.vialy-event-popup__flag:hover:not(:disabled) {
+  border-color: #fda4af;
+  background-color: #fff1f2;
+  color: #be123c;
+}
+
+.vialy-event-popup__flag:disabled {
+  border-color: #e2e8f0;
+  background-color: #f8fafc;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
 .vialy-event-popup__error {
   margin-top: 6px;
   border-radius: 8px;

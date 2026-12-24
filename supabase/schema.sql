@@ -41,8 +41,14 @@ create table if not exists public.road_reports (
   rating smallint not null check (rating between 1 and 5),
   tags text[] not null default '{}',
   comment text check (comment is null or char_length(comment) <= 200),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  reports_flag integer not null default 0 check (reports_flag >= 0),
+  is_hidden boolean not null default false
 );
+
+-- Сумісність із базою попередніх етапів: додаємо колонки модерації.
+alter table public.road_reports add column if not exists reports_flag integer not null default 0;
+alter table public.road_reports add column if not exists is_hidden boolean not null default false;
 
 comment on table public.road_reports is 'Відгуки водіїв про стан покриття ділянок';
 
@@ -75,7 +81,7 @@ drop policy if exists "road_reports_public_read" on public.road_reports;
 create policy "road_reports_public_read"
   on public.road_reports for select
   to anon, authenticated
-  using (true);
+  using (is_hidden = false);
 
 revoke all on table public.road_ratings from anon, authenticated;
 revoke all on table public.road_reports from anon, authenticated;
@@ -426,6 +432,7 @@ as $$
   from public.road_reports rr
   left join public.driver_profiles dp on dp.device_id = rr.device_id
   where rr.road_id = p_road_id
+    and rr.is_hidden = false
   order by rr.created_at desc, rr.id desc
   limit greatest(1, least(coalesce(p_limit, 3), 50));
 $$;
@@ -621,7 +628,7 @@ begin
     where table_schema = 'public'
       and table_name = 'road_events';
 
-    if v_events_ok < 9 or v_events_total <> 9 then
+    if v_events_ok < 9 then
       v_rebuild_events := true;
     end if;
   end if;
@@ -641,7 +648,7 @@ begin
     where table_schema = 'public'
       and table_name = 'road_event_votes';
 
-    if v_votes_ok < 4 or v_votes_total <> 4 or v_rebuild_events then
+    if v_votes_ok < 4 or v_rebuild_events then
       v_rebuild_votes := true;
     end if;
   end if;
@@ -664,8 +671,14 @@ create table if not exists public.road_events (
   confirmations integer not null default 0,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null,
-  device_id text references public.driver_profiles (device_id) on delete set null
+  device_id text references public.driver_profiles (device_id) on delete set null,
+  reports_flag integer not null default 0 check (reports_flag >= 0),
+  is_hidden boolean not null default false
 );
+
+-- Сумісність із базою попередніх етапів: колонки народної модерації.
+alter table public.road_events add column if not exists reports_flag integer not null default 0;
+alter table public.road_events add column if not exists is_hidden boolean not null default false;
 
 comment on table public.road_events is
   'Живі події на дорогах України: тип, координати, коментар, лічильник голосів і термін дії';
@@ -699,7 +712,7 @@ drop policy if exists "road_events_public_read" on public.road_events;
 create policy "road_events_public_read"
   on public.road_events for select
   to anon, authenticated
-  using (expires_at > now());
+  using (expires_at > now() and is_hidden = false);
 
 revoke all on table public.road_events from anon, authenticated;
 revoke all on table public.road_event_votes from anon, authenticated;
@@ -890,5 +903,185 @@ grant execute on function public.create_road_event(text, double precision, doubl
   to anon, authenticated;
 grant execute on function public.vote_road_event(bigint, text, text)
   to anon, authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ============================================================================
+-- Етап 9. Антиспам, серверні ліміти та народна модерація.
+-- ============================================================================
+
+-- 24. Журнал дій для rate limiting (5 оцінок / 3 події за 60 хвилин).
+create table if not exists public.spam_logs (
+  id uuid primary key default gen_random_uuid(),
+  client_hash text not null,
+  action_type text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists spam_logs_client_action_created_idx
+  on public.spam_logs (client_hash, action_type, created_at desc);
+
+alter table public.spam_logs enable row level security;
+revoke all on table public.spam_logs from anon, authenticated;
+
+-- 25. Атомарна перевірка ліміту дій і запис спроби в spam_logs.
+create or replace function public.consume_spam_slot(
+  p_client_hash text,
+  p_action_type text,
+  p_limit integer,
+  p_window_minutes integer default 60
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_hash text := btrim(coalesce(p_client_hash, ''));
+  v_action text := btrim(coalesce(p_action_type, ''));
+  v_limit integer := greatest(1, least(coalesce(p_limit, 5), 100));
+  v_minutes integer := greatest(1, least(coalesce(p_window_minutes, 60), 1440));
+  v_window interval := make_interval(mins => v_minutes);
+  v_count integer;
+  v_oldest timestamptz;
+  v_retry integer;
+begin
+  if v_hash = '' or char_length(v_hash) > 128 then
+    raise exception 'Некоректний ідентифікатор клієнта';
+  end if;
+  if v_action = '' or char_length(v_action) > 64 then
+    raise exception 'Некоректний тип дії';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(v_hash || ':' || v_action, 0));
+
+  select count(*)::integer, min(created_at)
+    into v_count, v_oldest
+    from public.spam_logs
+    where client_hash = v_hash
+      and action_type = v_action
+      and created_at > now() - v_window;
+
+  if v_count >= v_limit then
+    v_retry := greatest(
+      1,
+      ceil(extract(epoch from (coalesce(v_oldest, now()) + v_window - now())))::integer
+    );
+    return jsonb_build_object(
+      'allowed', false,
+      'remaining', 0,
+      'retry_after_seconds', v_retry
+    );
+  end if;
+
+  insert into public.spam_logs (client_hash, action_type)
+  values (v_hash, v_action);
+
+  return jsonb_build_object(
+    'allowed', true,
+    'remaining', greatest(0, v_limit - v_count - 1),
+    'retry_after_seconds', 0
+  );
+end;
+$$;
+
+comment on function public.consume_spam_slot(text, text, integer, integer) is
+  'Атомарно перевіряє ліміт дій клієнта у вікні та логує спробу в spam_logs';
+
+-- 26. Скарга на відгук: +1 до reports_flag, після 3 скарг is_hidden = true.
+create or replace function public.flag_road_report(p_report_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_report public.road_reports;
+begin
+  if p_report_id is null then
+    raise exception 'Некоректний ідентифікатор відгуку';
+  end if;
+
+  select * into v_report
+    from public.road_reports
+    where id = p_report_id
+    for update;
+
+  if not found then
+    raise exception 'Відгук не знайдено';
+  end if;
+
+  v_report.reports_flag := least(coalesce(v_report.reports_flag, 0) + 1, 100);
+  if v_report.reports_flag >= 3 then
+    v_report.is_hidden := true;
+  end if;
+
+  update public.road_reports
+    set reports_flag = v_report.reports_flag,
+        is_hidden = v_report.is_hidden
+    where id = p_report_id;
+
+  return jsonb_build_object(
+    'reports_flag', v_report.reports_flag,
+    'is_hidden', v_report.is_hidden,
+    'hidden', v_report.is_hidden
+  );
+end;
+$$;
+
+comment on function public.flag_road_report(bigint) is
+  'Збільшує reports_flag відгуку; після 3 скарг автоматично приховує його';
+
+-- 27. Скарга на живу подію: +1 до reports_flag, після 3 скарг is_hidden = true
+--     і expires_at = now(), щоб подія миттєво зникла з карти.
+create or replace function public.flag_road_event(p_event_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_event public.road_events;
+begin
+  if p_event_id is null then
+    raise exception 'Некоректний ідентифікатор події';
+  end if;
+
+  select * into v_event
+    from public.road_events
+    where id = p_event_id
+    for update;
+
+  if not found then
+    raise exception 'Подію не знайдено';
+  end if;
+
+  v_event.reports_flag := least(coalesce(v_event.reports_flag, 0) + 1, 100);
+  if v_event.reports_flag >= 3 then
+    v_event.is_hidden := true;
+    v_event.expires_at := least(v_event.expires_at, now());
+  end if;
+
+  update public.road_events
+    set reports_flag = v_event.reports_flag,
+        is_hidden = v_event.is_hidden,
+        expires_at = v_event.expires_at
+    where id = p_event_id;
+
+  return jsonb_build_object(
+    'reports_flag', v_event.reports_flag,
+    'is_hidden', v_event.is_hidden,
+    'hidden', v_event.is_hidden
+  );
+end;
+$$;
+
+comment on function public.flag_road_event(bigint) is
+  'Збільшує reports_flag події; після 3 скарг приховує подію та завершує її дію';
+
+grant execute on function public.consume_spam_slot(text, text, integer, integer)
+  to anon, authenticated;
+grant execute on function public.flag_road_report(bigint) to anon, authenticated;
+grant execute on function public.flag_road_event(bigint) to anon, authenticated;
 
 notify pgrst, 'reload schema';

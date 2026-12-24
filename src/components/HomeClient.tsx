@@ -15,6 +15,7 @@ import { normalizeCameras } from '@/services/camerasService';
 import {
   createRoadEvent,
   fetchActiveRoadEvents,
+  flagRoadEvent,
   voteRoadEvent,
 } from '@/services/eventsService';
 import {
@@ -343,6 +344,8 @@ export default function HomeClient() {
       lat: number;
       lng: number;
       comment: string;
+      formOpenedAt: number;
+      websiteUrl?: string;
     }): Promise<{ pointsAwarded: number }> => {
       const currentDeviceId = deviceId ?? getOrCreateDeviceId();
       const result = await createRoadEvent({
@@ -351,6 +354,8 @@ export default function HomeClient() {
         lng: input.lng,
         comment: input.comment,
         deviceId: currentDeviceId,
+        formOpenedAt: input.formOpenedAt,
+        websiteUrl: input.websiteUrl,
       });
 
       setRoadEvents((previous) => [
@@ -380,6 +385,17 @@ export default function HomeClient() {
       return result.event;
     },
     [deviceId],
+  );
+
+  const handleFlagRoadEvent = useCallback(
+    async (eventId: number): Promise<{ reportsFlag: number; hidden: boolean }> => {
+      const result = await flagRoadEvent(eventId);
+      if (result.hidden) {
+        setRoadEvents((previous) => previous.filter((event) => event.id !== eventId));
+      }
+      return result;
+    },
+    [],
   );
 
   const hasRoads = roads !== null;
@@ -569,7 +585,13 @@ export default function HomeClient() {
   const handleSubmitReport = useCallback(
     async (
       roadId: string,
-      input: { rating: number; tags: ReportTag[]; comment: string },
+      input: {
+        rating: number;
+        tags: ReportTag[];
+        comment: string;
+        formOpenedAt: number;
+        websiteUrl?: string;
+      },
     ) => {
       const currentDeviceId = deviceId ?? getOrCreateDeviceId();
       const result = await submitRoadReport({
@@ -578,6 +600,8 @@ export default function HomeClient() {
         tags: input.tags,
         comment: input.comment,
         deviceId: currentDeviceId,
+        formOpenedAt: input.formOpenedAt,
+        websiteUrl: input.websiteUrl,
       });
 
       setLocalRatings((previous) => {
@@ -641,6 +665,7 @@ export default function HomeClient() {
         destination={destination}
         roadEvents={roadEvents}
         onVoteRoadEvent={handleVoteRoadEvent}
+        onFlagRoadEvent={handleFlagRoadEvent}
         onMapCenterChange={setMapCenter}
         onRoadsLoaded={handleRoadsLoaded}
         onRoadsError={handleRoadsError}
