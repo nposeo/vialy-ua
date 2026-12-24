@@ -23,7 +23,7 @@ const REQUEST_TIMEOUT_MS = 12_000;
 
 export { POINTS_FOR_ROAD_EVENT };
 
-interface RoadEventRow {
+export interface RoadEventRow {
   id: number | string;
   type: string | null;
   comment: string | null;
@@ -89,7 +89,7 @@ function toSignedInt(value: unknown): number {
   return Math.trunc(parsed);
 }
 
-function mapRoadEventRow(row: RoadEventRow | null | undefined): RoadEvent | null {
+export function mapRoadEventRow(row: RoadEventRow | null | undefined): RoadEvent | null {
   if (!row || typeof row !== 'object') return null;
   if (row.is_hidden === true) return null;
   if (!isRoadEventType(row.type)) return null;

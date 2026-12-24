@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
+import DriveModeModal from '@/components/DriveModeModal';
 import InstallPwaBanner from '@/components/InstallPwaBanner';
 import LeaderboardModal from '@/components/LeaderboardModal';
 import MapCanvas from '@/components/MapCanvas';
@@ -24,6 +25,7 @@ import {
   updateDriverNickname,
 } from '@/services/gamificationService';
 import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
+import type { PublishDriveSessionResult } from '@/services/driveModeService';
 import {
   buildRouteAlternatives,
   pickBestRoute,
@@ -659,6 +661,34 @@ export default function HomeClient() {
     [deviceId],
   );
 
+  // Після публікації звіту детектора ям одразу оновлюємо оцінки ділянок,
+  // додаємо маркери вибоїн на карту й показуємо новий баланс водія.
+  const handleDriveSessionPublished = useCallback((result: PublishDriveSessionResult) => {
+    if (result.segments.length > 0) {
+      setLocalRatings((previous) => {
+        const next = new Map(previous);
+        for (const segment of result.segments) {
+          next.set(segment.roadId, {
+            roadId: segment.roadId,
+            rating: segment.rating,
+            reportsCount: segment.reportsCount,
+          });
+        }
+        return next;
+      });
+    }
+
+    if (result.markers.length > 0) {
+      const newIds = new Set(result.markers.map((event) => event.id));
+      setRoadEvents((previous) => [
+        ...result.markers,
+        ...previous.filter((event) => !newIds.has(event.id)),
+      ]);
+    }
+
+    if (result.driver) setProfile(result.driver);
+  }, []);
+
   const handleSaveNickname = useCallback(
     async (nickname: string): Promise<DriverProfile> => {
       const currentDeviceId = deviceId ?? getOrCreateDeviceId();
@@ -801,6 +831,12 @@ export default function HomeClient() {
       )}
 
       <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
+      <DriveModeModal
+        roads={roads?.features ?? []}
+        mapCenter={mapCenter}
+        deviceId={deviceId}
+        onPublished={handleDriveSessionPublished}
+      />
 
       <InstallPwaBanner onVisibilityChange={setInstallBannerVisible} />
       <ServiceWorkerRegistrar />

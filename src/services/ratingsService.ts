@@ -10,8 +10,8 @@ import {
 } from '@/utils/moderation';
 import type { DriverProfile } from '@/types/gamification';
 import {
+  ALL_REPORT_TAGS,
   MAX_REPORT_COMMENT_LENGTH,
-  REPORT_TAGS,
   type RoadRatingRecord,
   type RoadReport,
   type ReportTag,
@@ -90,7 +90,7 @@ function clampRating(value: number): number {
 }
 
 function isReportTag(value: string): value is ReportTag {
-  return (REPORT_TAGS as readonly string[]).includes(value);
+  return (ALL_REPORT_TAGS as readonly string[]).includes(value);
 }
 
 function mapReportRow(row: RoadReportRow): RoadReport {

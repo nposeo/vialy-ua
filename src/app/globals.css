@@ -675,6 +675,34 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/** Анімація звукового попередження сильного удару в режимі «Детектор ям». */
+@keyframes vialy-drive-flash-high {
+  0%,
+  100% {
+    background-color: rgba(239, 68, 68, 0);
+  }
+  15%,
+  55% {
+    background-color: rgba(239, 68, 68, 0.28);
+  }
+}
+
+.vialy-drive-flash--high {
+  animation: vialy-drive-flash-high 0.55s ease-in-out 2;
+}
+
+.vialy-drive-flash--medium {
+  animation: vialy-drive-flash-high 0.4s ease-in-out 1;
+  border-color: rgba(251, 191, 36, 0.9);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vialy-drive-flash {
+    animation: none;
+    background-color: rgba(239, 68, 68, 0.18);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vialy-event-backdrop,
   .vialy-event-modal,

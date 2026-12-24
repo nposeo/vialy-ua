@@ -52,22 +52,23 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 ### Налаштування Supabase
 
 1. Створіть безкоштовний проєкт на [supabase.com](https://supabase.com/).
-2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події) та **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття). Міграція етапу 9 ідемпотентна та сумісна з частково створеними об'єктами; без неї не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів). Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему.
+2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події), **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття) та **`supabase/migrations/20261225_drive_mode.sql`** (етап 11 — режим «Детектор ям»: дробові оцінки в `road_reports`, таблиця `drive_sessions` і RPC `submit_drive_session`). Усі міграції ідемпотентні; без міграції етапу 9 не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів), а без міграції етапу 11 — пакетна публікація звітів поїздки. Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему. Те саме стосується `road_reports.rating` у міграції етапу 11: колонка конвертується у `numeric(3,2)`, щоб приймати оцінки `1.5`, `3.0`, `5.0`.
 3. Скопіюйте **Project URL** і **publishable/anon key** у `.env.local`.
 4. Перезапустіть `npm run dev`.
 
 Скрипт створює:
 
 - `road_ratings` — середній рейтинг і кількість відгуків для кожної ділянки;
-- `road_reports` — окремі відгуки (зірки, теги, коментар, час, автор `device_id` / `author_nickname`, лічильник `helpful_votes`, `reports_flag` і `is_hidden` для модерації);
+- `road_reports` — окремі відгуки (зірки або дробова оцінка авто-детектора `numeric(3,2)`, теги включно з `Ями (авто-детектор)`, коментар, час, автор `device_id` / `author_nickname`, лічильник `helpful_votes`, `reports_flag` і `is_hidden` для модерації);
+- `drive_sessions` — журнал опублікованих звітів режиму «Детектор ям» (`id`, `device_id`, `distance_km`, `impacts_count`, `segments_count`, `markers_count`, `points_awarded`) для захисту від повторного нарахування +30 балів; закритий для прямого доступу anon;
 - `driver_profiles` — анонімні профілі водіїв (`device_id`, `nickname`, `points`, `weekly_points`, `reports_count`, `helpful_votes`, `week_start`);
 - `report_helpful_votes` — облік підтверджень «Актуально» (один голос на пристрій для кожного відгуку);
 - `road_events` — живі події на дорогах (ремонт, ожеледиця, мобільний пост, ДТП, небезпечна яма) з координатами, коментарем до 100 символів, лічильником `confirmations`, терміном дії `expires_at` (4 години), а також `reports_flag` і `is_hidden`;
 - `road_event_votes` — голоси «👍 Актуально» / «👎 Вже чисто» за події (один голос на пристрій для кожної події);
 - `spam_logs` — журнал спроб для rate limiting (`client_hash` = SHA-256 від IP і `device_id`, `action_type`, `created_at`); закритий для прямого доступу anon;
 - стартові оцінки для чотирьох демонстраційних трас;
-- RPC `submit_road_report` (додає відгук, перераховує рейтинг і нараховує бали), `get_recent_road_reports` (повертає лише не приховані відгуки), `get_or_create_driver_profile`, `update_driver_nickname`, `mark_report_helpful`, `get_weekly_leaderboard`, `create_road_event` (публікує подію на 4 години й нараховує водію +15 балів), `vote_road_event` (голос за подію: «Актуально» — `confirmations + 1` і `+1 год`, «Вже чисто» — `confirmations - 1`, від'ємне значення ховає подію), `consume_spam_slot` (атомарний ліміт дій за 60 хвилин), `flag_road_report` і `flag_road_event` (скарга +1, після 3 скарг автоматично `is_hidden = true`);
-- RLS-політики: анонімний клієнт може лише читати `road_ratings`, не приховані `road_reports` і активні не приховані `road_events` та викликати RPC; `driver_profiles`, `report_helpful_votes`, `road_event_votes`, `spam_logs` закриті та доступні лише через `security definer` функції.
+- RPC `submit_road_report` (додає відгук, перераховує рейтинг і нараховує бали), `get_recent_road_reports` (повертає лише не приховані відгуки), `get_or_create_driver_profile`, `update_driver_nickname`, `mark_report_helpful`, `get_weekly_leaderboard`, `create_road_event` (публікує подію на 4 години й нараховує водію +15 балів), `vote_road_event` (голос за подію: «Актуально» — `confirmations + 1` і `+1 год`, «Вже чисто» — `confirmations - 1`, від'ємне значення ховає подію), `consume_spam_slot` (атомарний ліміт дій за 60 хвилин), `flag_road_report` і `flag_road_event` (скарга +1, після 3 скарг автоматично `is_hidden = true`), `submit_drive_session` (атомарно публікує оцінки по ділянках із тегом `Ями (авто-детектор)`, оновлює `road_ratings`, створює маркери вибоїн у `road_events` і нараховує водію **+30 балів** один раз на `session_id`);
+- RLS-політики: анонімний клієнт може лише читати `road_ratings`, не приховані `road_reports` і активні не приховані `road_events` та викликати RPC; `driver_profiles`, `report_helpful_votes`, `road_event_votes`, `spam_logs`, `drive_sessions` закриті та доступні лише через `security definer` функції.
 
 > Якщо в проєкті залишилися таблиці з ранньої чернетки (колонка `score` замість `rating`, `uuid` id, зовнішній ключ `road_reports.road_id → road_ratings`), скрипт визначає це за колонкою `score` і перебудовує обидві таблиці під актуальну структуру. На актуальній схемі цей блок не виконується, тому дані водіїв зберігаються. Без виконаного скрипта читання відгуків і надсилання оцінок завершуватимуться помилкою.
 
@@ -168,6 +169,14 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
   - серверний клієнт `src/lib/supabaseAdmin.ts` із секретним `SUPABASE_SERVICE_ROLE_KEY` використовується лише в API Route Handlers, ніколи не потрапляє в клієнтські бандли; для `/admin` виставлено `robots: { index: false, follow: false }`, а `robots.txt` забороняє `/admin`;
   - дашборд (`src/components/AdminDashboard.tsx`) має три вкладки: **«💬 Останні відгуки та скарги»** (останні 50 записів `road_reports`, відгуки зі `reports_flag > 0` підсвічені червоним і підняті вгору, кнопка «🗑️ Видалити» видаляє відгук, перераховує середній рейтинг не прихованих відгуків і робить upsert у `road_ratings`), **«⚠️ Активні події на трасах»** (активні маркери `road_events` з типом, коментарем і підтвердженнями, кнопка «Прибрати з карти») та **«🛣️ Редактор ділянок трас»** (пошук за індексом `Н-08`, `Н-31`, `М-05`, назвою, регіоном чи `id`; вибір ділянки, повзунок/інпут рейтингу 1.0–5.0 і кількості оцінок, «Зберегти оцінку» через `update_road`);
   - усі дії оновлюють інтерфейс без перезавантаження; після збереження оцінки в `localStorage` пишеться подія `vialy:admin-road-rating`, яку слухає відкрита карта в іншій вкладці й миттєво перефарбовує ділянку.
+- **Режим «Детектор ям» («📡 Режим поїздки»)** (етап 11):
+  - помітна синя кнопка **«📡 Режим поїздки»** на карті поруч із «⚠️ + Подія» відкриває конфігурацію: чутливість **«Низька» / «Середня» / «Висока»** (пороги попередження й фіксації ями) та галочка **«Тест в руках»** для перевірки без авто (ігнорує швидкісний фільтр);
+  - запуск запитує дозвіл `DeviceMotionEvent.requestPermission()` (iOS Safari), вмикає `navigator.geolocation.watchPosition` з `enableHighAccuracy: true` і `navigator.wakeLock.request('screen')`, щоб екран не гаснув у тримачі;
+  - лінійне прискорення обчислюється як `Math.sqrt(x² + y² + z²)` з `event.acceleration`, а якщо браузер його не віддає — через high-pass фільтр (експоненційне згладжування гравітації) по `event.accelerationIncludingGravity`;
+  - фіксуються лише удари на швидкості **понад 10 м/с (~36 км/год)** (за `coords.speed`, з резервною оцінкою за GPS-точками); анти-дребезг — **3 секунди** між ударами; середня тряска дає попередження й вібрацію, сильний удар записує точку `{ lat, lon, intensity, timestamp, speed }`, короткий звук через **Web Audio API** без mp3 та мигання червоною рамкою;
+  - контрастний екран **«В дорозі»** показує швидкість у км/год, живий індикатор тряски, лічильник зафіксованих ям, пройдені кілометри та кнопку **«Завершити поїздку»**; на ПК без акселерометра з'являється підказка *«Режим детектора ям працює на смартфонах. Відкрийте сайт з телефону в авто»* і кнопки симуляції сильної ями/тряски;
+  - підсумковий екран групує сильні удари й GPS-трек по сегментах `public/roads.geojson` у радіусі **100 м** (`pointToLineDistance` з `@turf/turf`), рахує кілометраж і показує рядки на кшталт *«Траса Н-08 (Дніпро — Запоріжжя): зафіксовано 4 сильні ями. Рекомендована оцінка: 2.0 ⭐»*; рекомендована оцінка: `0` ям → `5.0`, `1–2` → `3.0`, `3+` → `1.5`;
+  - кнопка **«🚀 Опублікувати звіт в 1 клік»** надсилає пакетний запит `kind: "drive-session"` на `POST /api/reports` (окремий ліміт **5 звітів/год**): RPC `submit_drive_session` створює відгуки по всіх пройдених ділянках із тегом **`Ями (авто-детектор)`**, додає до **5** найсильніших вибоїн як маркери `road_events` типу `pothole` на 4 години, нараховує водію **+30 балів** і повертає оновлені оцінки, маркери та профіль; карта й рейтинги оновлюються без перезавантаження.
 - **PWA та офлайн-режим**: застосунок встановлюється на головний екран Android та iOS і відкривається в standalone-режимі без рамок браузера; плашка встановлення сама визначає платформу, а закриття запам’ятовується на 7 днів. `roads.geojson`, статика, стиль карти та переглянуті тайли (до 200) кешуються Service Worker, тож карта з оцінками трас відкривається й за слабкого або відсутнього інтернету.
 - Стани завантаження (скелетони), помилки з кнопкою «Спробувати ще раз», доступні ролі (`combobox`, `listbox`, `radiogroup`, `dialog`, `alert`, `status`).
 
@@ -256,11 +265,13 @@ supabase/
     20261222_gamification.sql   # міграція етапу 5 для вже налаштованої бази
     20261223_road_events.sql    # міграція етапу 7: живі події, голоси, RPC
     20261224_antispam_moderation.sql # міграція етапу 9: spam_logs, rate limit, скарги, автоскриття
+    20261225_drive_mode.sql     # міграція етапу 11: дробові оцінки, drive_sessions, submit_drive_session
 tests/
   antiSpam.test.mjs             # honeypot, time-to-submit, client_hash, normalizeDeviceId
   spamFilter.test.mjs           # URL/телефони/лайка/реклама/повтори, позивні
   moderation.test.mjs           # localStorage-захист повторних скарг
   admin.test.mjs                # адмін-авторизація, рейтинги, пошук ділянок, валідація дій
+  potholeDetector.test.mjs      # детектор ям: гравітація, чутливість, cooldown, групування, валідація звіту
 scripts/
   copy-maplibre-worker.mjs      # postinstall-копіювання воркера
   process_roads.js              # фільтрація, об'єднання, спрощення та стиснення доріг
@@ -278,7 +289,7 @@ src/
     api/og/route.tsx            # GET /api/og?road={id}: динамічна OpenGraph-картинка 1200×630
     api/geocode/route.ts        # GET /api/geocode?q=...: серверний проксі Photon із резервом Nominatim
     api/route/route.ts          # GET /api/route?lon1=&lat1=&lon2=&lat2=: серверний проксі OSRM
-    api/reports/route.ts        # POST /api/reports: honeypot, time-to-submit, ліміт 5/год, спам-фільтр, submit_road_report
+    api/reports/route.ts        # POST /api/reports: відгуки (honeypot, ліміт 5/год) і пакетні звіти детектора ям (drive-session, ліміт 5/год)
     api/events/route.ts         # POST /api/events: honeypot, time-to-submit, ліміт 3/год, спам-фільтр, create_road_event
     api/admin/auth/route.ts     # POST /api/admin/auth: перевірка пароля й httpOnly cookie admin_session
     api/admin/logout/route.ts   # POST /api/admin/logout: видалення cookie admin_session
@@ -293,6 +304,7 @@ src/
     SearchPanel.tsx             # поля «Звідки»/«Куди», режими, підсумок маршруту, камери, пальне, «Список трас»
     FuelCalculator.tsx          # згортуваний калькулятор пального та порівняння «Комфорт»/«Швидкий»
     AddEventModal.tsx           # кнопка «⚠️ + Подія», GPS/центр карти, публікація події на 4 години
+    DriveModeModal.tsx          # «📡 Режим поїздки»: екран «В дорозі», підсумок поїздки, публікація в 1 клік
     RoadDrawer.tsx              # картка ділянки, форма відгуку, останні відгуки, «Поділитися»
     MapLegend.tsx               # легенда кольорів, перемикач камер, попередження про демо-режим
     LeaderboardModal.tsx        # модальне вікно «Топ водіїв тижня» та особистий прогрес
@@ -308,6 +320,7 @@ src/
     adminAuth.ts                # cookie admin_session і timing-safe перевірка пароля
     adminModeration.ts          # чисті хелпери: рейтинги, пошук ділянок, валідація дій, мапінг рядків
     antiSpam.ts                 # honeypot, time-to-submit, IP клієнта, client_hash, device_id
+    potholeDetector.ts          # чисті хелпери детектора ям: high-pass, класифікація, групування по трасах, валідація
     spamRateLimit.ts            # атомарний ліміт через RPC consume_spam_slot + резервний шлях
     ratingCooldown.ts           # антиспам localStorage (1 година)
     fuelCalculator.ts           # розрахунок пального, дефолтні ціни, localStorage-сховище
@@ -316,6 +329,8 @@ src/
   services/
     camerasService.ts           # нормалізація cameras.geojson, українські підписи напрямків
     eventsService.ts            # активні події, публікація (+15 балів), голосування за події
+    driveModeService.ts         # пакетна публікація звіту поїздки через /api/reports (drive-session)
+    potholeDetectorService.ts   # usePotholeDetector: DeviceMotion, GPS, wake lock, Web Audio, вібрація, симуляція
     gamificationService.ts      # device_id, ранги, бали, позивний, «Актуально», топ тижня
     geocodingService.ts         # запити до /api/geocode + DebouncedGeocoder
     ratingsService.ts           # читання оцінок/відгуків, RPC-запис із балами

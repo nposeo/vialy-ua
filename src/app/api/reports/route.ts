@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server';
 import {
   buildClientHash,
+  DRIVE_SESSION_RATE_LIMIT,
   getClientIp,
   isHoneypotTriggered,
   normalizeDeviceId,
   REPORT_RATE_LIMIT,
   validateFormTiming,
 } from '@/lib/antiSpam';
+import {
+  DRIVE_SESSION_BONUS_POINTS,
+  parseDriveSessionPayload,
+} from '@/lib/potholeDetector';
 import { consumeSpamSlot } from '@/lib/spamRateLimit';
 import { getSupabaseClient } from '@/lib/supabase';
 import { parseSubmitRoadReportResult } from '@/services/ratingsService';
@@ -33,6 +38,102 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function toNonNegativeInt(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
+/**
+ * Пакетний звіт режиму «Детектор ям»: один запит до /api/reports створює
+ * відгуки по всіх пройдених ділянках, маркери найсильніших вибоїн і +30 балів.
+ */
+async function handleDriveSessionRequest(
+  body: Record<string, unknown>,
+  request: Request,
+): Promise<Response> {
+  if (isHoneypotTriggered(body)) {
+    return jsonResponse({ ok: true });
+  }
+
+  const timing = validateFormTiming(body.formOpenedAt);
+  if (!timing.ok) {
+    return errorResponse(timing.error, 400);
+  }
+
+  const parsed = parseDriveSessionPayload(body);
+  if (!parsed.ok) {
+    return errorResponse(parsed.error, 400);
+  }
+
+  const deviceId = normalizeDeviceId(body.deviceId);
+  if (!deviceId) {
+    return errorResponse('Некоректний ідентифікатор пристрою.', 400);
+  }
+
+  const clientHash = buildClientHash(getClientIp(request.headers), deviceId);
+  try {
+    const slot = await consumeSpamSlot(clientHash, 'drive_session', DRIVE_SESSION_RATE_LIMIT);
+    if (!slot.allowed) {
+      return errorResponse(RATE_LIMIT_MESSAGE, 429);
+    }
+  } catch (error) {
+    console.error('Drive session rate limit check failed:', error);
+    return errorResponse('Не вдалося перевірити обмеження запитів. Спробуйте пізніше.', 500);
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .rpc('submit_drive_session', {
+        p_session_id: parsed.payload.sessionId,
+        p_segments: parsed.payload.segments,
+        p_markers: parsed.payload.markers,
+        p_distance_km: parsed.payload.distanceKm,
+        p_impacts_total: parsed.payload.impactsTotal,
+        p_device_id: deviceId,
+      })
+      .abortSignal(AbortSignal.timeout(DB_TIMEOUT_MS));
+
+    if (error) {
+      console.error('submit_drive_session failed:', error.message);
+      if (error.code === 'PGRST202' || error.message.includes('submit_drive_session')) {
+        return errorResponse(
+          'База даних ще не оновлена для режиму поїздки. Застосуйте міграцію supabase/migrations/20261225_drive_mode.sql.',
+          503,
+        );
+      }
+      return errorResponse('Не вдалося опублікувати звіт поїздки. Спробуйте ще раз.', 500);
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (
+      !isRecord(row) ||
+      !Array.isArray(row.segments) ||
+      !Array.isArray(row.markers)
+    ) {
+      return errorResponse('База даних повернула некоректну відповідь. Спробуйте ще раз.', 500);
+    }
+
+    const alreadyProcessed = Boolean(row.already_processed);
+    return jsonResponse({
+      ok: true,
+      segments: row.segments,
+      markers: row.markers,
+      driver: isRecord(row.driver) ? row.driver : null,
+      pointsAwarded: alreadyProcessed
+        ? 0
+        : toNonNegativeInt(row.points_awarded) || DRIVE_SESSION_BONUS_POINTS,
+      alreadyProcessed,
+    });
+  } catch (error) {
+    console.error('Drive session publication failed:', error);
+    return errorResponse(
+      'Не вдалося опублікувати звіт поїздки. Перевірте з’єднання та спробуйте ще раз.',
+      500,
+    );
+  }
+}
+
 export async function POST(request: Request): Promise<Response> {
   let body: unknown;
   try {
@@ -43,6 +144,10 @@ export async function POST(request: Request): Promise<Response> {
 
   if (!isRecord(body)) {
     return errorResponse('Некоректний формат запиту.', 400);
+  }
+
+  if (body.kind === 'drive-session') {
+    return handleDriveSessionRequest(body, request);
   }
 
   // 1. Honeypot: бот заповнив приховане поле — тихо відповідаємо 200 без запису.

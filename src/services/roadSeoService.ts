@@ -3,7 +3,7 @@ import { findRoadsByRef, getRoadsCatalog } from '@/lib/roadsCatalog';
 import { supabase, supabaseStatus } from '@/lib/supabase';
 import { getDriverRank } from '@/services/gamificationService';
 import {
-  REPORT_TAGS,
+  ALL_REPORT_TAGS,
   getRatingTier,
   getRoadClassFromRef,
   type ReportTag,
@@ -67,7 +67,7 @@ function toNonNegativeInt(value: unknown): number {
 }
 
 function isReportTag(value: string): value is ReportTag {
-  return (REPORT_TAGS as readonly string[]).includes(value);
+  return (ALL_REPORT_TAGS as readonly string[]).includes(value);
 }
 
 /**
