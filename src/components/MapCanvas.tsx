@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ExpressionSpecification,
   FilterSpecification,
@@ -10,10 +10,35 @@ import type {
   Marker,
   Popup,
 } from 'maplibre-gl';
+import { circle } from '@turf/turf';
+import { Crosshair, Navigation, Volume2, VolumeX, X } from 'lucide-react';
 import type { CamerasData } from '@/types/camera';
 import { POI_TYPE_META, formatPoiMarkerLabel } from '@/lib/pois';
 import type { RoutePoi } from '@/types/poi';
 import { hasFlaggedEvent } from '@/utils/moderation';
+import {
+  NAV_ALERT_VISIBLE_MS,
+  NAV_COURSE_PITCH,
+  NAV_COURSE_ZOOM,
+  NAV_FOLLOW_DURATION_MS,
+  acquireScreenWakeLock,
+  collectPendingNavigationAlerts,
+  collectRouteHazards,
+  computeRouteProgress,
+  formatNavRemaining,
+  getDriverDisplayPosition,
+  interpolateHeading,
+  normalizeHeading,
+  playNavigationBeep,
+  primeNavigationAudio,
+  resolveDriverHeading,
+  type DriverFix,
+  type NavigationAlert,
+  type NavigationMode,
+  type RouteHazard,
+  type RouteProgress,
+  type ScreenWakeLockSentinelLike,
+} from '@/services/navigationService';
 import {
   getRoadEventTypeMeta,
   isRoadEventActive,
@@ -69,6 +94,7 @@ const ROUTES_SOURCE = 'routes';
 const CAMERAS_SOURCE = 'cameras';
 const ROUTE_CAMERAS_SOURCE = 'route-cameras';
 const ROUTE_POIS_SOURCE = 'route-pois';
+const DRIVER_SOURCE = 'driver';
 
 const ROADS_GLOW_LAYER = 'roads-selected-glow';
 const ROADS_LINE_LAYERS = {
@@ -90,9 +116,15 @@ const ROUTE_CAMERAS_HALO_LAYER = 'route-cameras-halo';
 const ROUTE_CAMERAS_LAYER = 'route-cameras';
 const ROUTE_POIS_HALO_LAYER = 'route-pois-halo';
 const ROUTE_POIS_LAYER = 'route-pois';
+const DRIVER_ACCURACY_LAYER = 'driver-accuracy';
+const DRIVER_PULSE_LAYER = 'driver-accuracy-pulse';
+const DRIVER_LAYER = 'driver-arrow';
 
 /** Шари POI на активному маршруті. */
 const ROUTE_POI_LAYERS = [ROUTE_POIS_HALO_LAYER, ROUTE_POIS_LAYER] as const;
+
+/** Тривалість плавної анімації переміщення маркера авто між GPS-фіксаціями. */
+const DRIVER_MOVE_DURATION_MS = 900;
 
 /** Зуми появи категорій доріг: M/H — завжди, P — з 7.5, T — з 9.5. */
 const ZOOM_P_MIN = 7.5;
@@ -127,6 +159,7 @@ const CAMERA_ICON_ID = 'vialy-camera';
 const CAMERA_ICON_ACTIVE_ID = 'vialy-camera-active';
 const POI_FUEL_ICON_ID = 'vialy-poi-fuel';
 const POI_TYRES_ICON_ID = 'vialy-poi-tyres';
+const DRIVER_ICON_ID = 'vialy-driver-arrow';
 
 const NO_SELECTION = '__none__';
 const DEFAULT_MAP_STYLE = 'https://demotiles.maplibre.org/style.json';
@@ -249,6 +282,51 @@ function createPoiIcon(type: 'fuel' | 'tyres'): ImageData | null {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(POI_TYPE_META[type].icon, cx, cy + 2);
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
+/**
+ * Стрілка-навігатор водія (96×96, pixelRatio 2 → 48 px). Стрілка вказує
+ * на північ (0°), а шар `symbol` повертає її за курсом через `icon-rotate`.
+ */
+function createDriverIcon(): ImageData | null {
+  const size = 96;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.translate(size / 2, size / 2);
+
+  ctx.beginPath();
+  ctx.moveTo(0, -38);
+  ctx.lineTo(30, 34);
+  ctx.lineTo(0, 19);
+  ctx.lineTo(-30, 34);
+  ctx.closePath();
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.5)';
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 3;
+  ctx.fillStyle = '#2563eb';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.lineWidth = 7;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(0, -25);
+  ctx.lineTo(16, 17);
+  ctx.lineTo(0, 8);
+  ctx.lineTo(-16, 17);
+  ctx.closePath();
+  ctx.fillStyle = '#60a5fa';
+  ctx.fill();
 
   return ctx.getImageData(0, 0, size, size);
 }
@@ -403,6 +481,10 @@ function addBaseLayers(map: MapLibreMap): void {
   if (tyresPoiIcon && !map.hasImage(POI_TYRES_ICON_ID)) {
     map.addImage(POI_TYRES_ICON_ID, tyresPoiIcon, { pixelRatio: 2 });
   }
+  const driverIcon = createDriverIcon();
+  if (driverIcon && !map.hasImage(DRIVER_ICON_ID)) {
+    map.addImage(DRIVER_ICON_ID, driverIcon, { pixelRatio: 2 });
+  }
 
   map.addSource(ROADS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ROUTES_SOURCE, { type: 'geojson', data: EMPTY_DATA });
@@ -415,6 +497,7 @@ function addBaseLayers(map: MapLibreMap): void {
   });
   map.addSource(ROUTE_CAMERAS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ROUTE_POIS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(DRIVER_SOURCE, { type: 'geojson', data: EMPTY_DATA });
 
   const roadLayers: LayerSpecification[] = [
     {
@@ -613,6 +696,42 @@ function addBaseLayers(map: MapLibreMap): void {
         'icon-ignore-placement': true,
       },
     },
+    {
+      id: DRIVER_ACCURACY_LAYER,
+      type: 'fill',
+      source: DRIVER_SOURCE,
+      filter: ['==', ['get', 'kind'], 'accuracy'],
+      paint: {
+        'fill-color': '#2563eb',
+        'fill-opacity': 0.14,
+      },
+    },
+    {
+      id: DRIVER_PULSE_LAYER,
+      type: 'line',
+      source: DRIVER_SOURCE,
+      filter: ['==', ['get', 'kind'], 'accuracy'],
+      paint: {
+        'line-color': '#3b82f6',
+        'line-width': 2,
+        'line-opacity': 0.55,
+      },
+    },
+    {
+      id: DRIVER_LAYER,
+      type: 'symbol',
+      source: DRIVER_SOURCE,
+      filter: ['==', ['get', 'kind'], 'vehicle'],
+      layout: {
+        'icon-image': DRIVER_ICON_ID,
+        'icon-size': 1,
+        'icon-rotate': ['get', 'heading'] as unknown as ExpressionSpecification,
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'map',
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    },
   ];
 
   for (const layer of layers) {
@@ -689,6 +808,100 @@ function applyRoutePoisData(
     type: 'FeatureCollection',
     features,
   } as unknown as SourceData);
+}
+
+interface DriverAnimationState {
+  raf: number | null;
+  displayed: { lon: number; lat: number } | null;
+  heading: number;
+}
+
+/** Формує GeoJSON для водія: полігон точності GPS + точка авто з курсом. */
+function buildDriverSourceData(
+  position: { lon: number; lat: number },
+  heading: number,
+  accuracyMeters: number,
+): SourceData {
+  const accuracyKm = Math.min(
+    1,
+    Math.max(0.005, (Number.isFinite(accuracyMeters) ? accuracyMeters : 20) / 1000),
+  );
+  const accuracyFeature = circle([position.lon, position.lat], accuracyKm, {
+    steps: 32,
+    units: 'kilometers',
+  });
+  accuracyFeature.properties = { kind: 'accuracy' };
+
+  const vehicleFeature = {
+    type: 'Feature',
+    properties: { kind: 'vehicle', heading: normalizeHeading(heading) },
+    geometry: {
+      type: 'Point',
+      coordinates: [position.lon, position.lat],
+    },
+  };
+
+  return {
+    type: 'FeatureCollection',
+    features: [accuracyFeature, vehicleFeature],
+  } as unknown as SourceData;
+}
+
+/** Оновлює нативне джерело водія в MapLibre. */
+function applyDriverData(
+  map: MapLibreMap,
+  position: { lon: number; lat: number },
+  heading: number,
+  accuracyMeters: number,
+): void {
+  void getGeoJsonSource(map, DRIVER_SOURCE)?.setData(
+    buildDriverSourceData(position, heading, accuracyMeters),
+  );
+}
+
+/**
+ * Плавно переміщує стрілку авто між попередньою та новою GPS-точкою
+ * (easeOutCubic) і повертає її за курсом без стрибків через 360°.
+ */
+function animateDriverMarker(
+  map: MapLibreMap,
+  stateRef: { current: DriverAnimationState },
+  target: { lon: number; lat: number },
+  targetHeading: number,
+  accuracyMeters: number,
+): void {
+  const state = stateRef.current;
+  if (state.raf !== null) cancelAnimationFrame(state.raf);
+
+  const from = state.displayed;
+  const fromHeading = state.heading;
+  const apply = (lon: number, lat: number, heading: number) => {
+    state.displayed = { lon, lat };
+    state.heading = heading;
+    applyDriverData(map, { lon, lat }, heading, accuracyMeters);
+  };
+
+  if (!from) {
+    state.raf = null;
+    apply(target.lon, target.lat, targetHeading);
+    return;
+  }
+
+  const startedAt = performance.now();
+  const step = (now: number) => {
+    const progress = Math.min(1, (now - startedAt) / DRIVER_MOVE_DURATION_MS);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const lon = from.lon + (target.lon - from.lon) * eased;
+    const lat = from.lat + (target.lat - from.lat) * eased;
+    const heading = interpolateHeading(fromHeading, targetHeading, eased);
+    apply(lon, lat, heading);
+    if (progress < 1) {
+      state.raf = requestAnimationFrame(step);
+    } else {
+      state.raf = null;
+    }
+  };
+  state.raf = requestAnimationFrame(step);
 }
 
 function applyRoadSelection(map: MapLibreMap, selectedRoadId: string | null): void {
@@ -1106,6 +1319,62 @@ export default function MapCanvas({
   });
   const eventMarkersRef = useRef<Map<number, Marker>>(new Map());
 
+  // Геопозиція водія, режим ведення по карті та попередження (етап 13).
+  const [gpsActive, setGpsActive] = useState(false);
+  const [gpsFix, setGpsFix] = useState<DriverFix | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [navMode, setNavMode] = useState<NavigationMode>('off');
+  const [navAlert, setNavAlert] = useState<NavigationAlert | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  const watchIdRef = useRef<number | null>(null);
+  const gpsActiveRef = useRef(false);
+  const gpsFixRef = useRef<DriverFix | null>(null);
+  const navModeRef = useRef<NavigationMode>('off');
+  const soundEnabledRef = useRef(true);
+  const hazardsRef = useRef<RouteHazard[]>([]);
+  const alertedHazardKeysRef = useRef<Set<string>>(new Set());
+  const alertTimerRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLockSentinelLike | null>(null);
+  const pulseRafRef = useRef<number | null>(null);
+  const driverAnimRef = useRef<DriverAnimationState>({
+    raf: null,
+    displayed: null,
+    heading: 0,
+  });
+
+  useEffect(() => {
+    navModeRef.current = navMode;
+  }, [navMode]);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  const selectedRoute = useMemo(
+    () => routes.find((route) => route.id === selectedRouteId) ?? null,
+    [routes, selectedRouteId],
+  );
+
+  /** Прогрес водія по активному маршруту (км, час, прив'язка до дороги). */
+  const navProgress = useMemo<RouteProgress | null>(() => {
+    if (!selectedRoute || !gpsFix) return null;
+    return computeRouteProgress(selectedRoute, gpsFix);
+  }, [selectedRoute, gpsFix]);
+
+  const routeHazards = useMemo<RouteHazard[]>(
+    () => (selectedRoute ? collectRouteHazards(selectedRoute) : []),
+    [selectedRoute],
+  );
+
+  useEffect(() => {
+    hazardsRef.current = routeHazards;
+  }, [routeHazards]);
+
+  useEffect(() => {
+    alertedHazardKeysRef.current = new Set();
+  }, [selectedRouteId]);
+
   /** Актуальні пропси для обробників картки, які створюються один раз. */
   const latestRef = useRef({
     roads,
@@ -1161,6 +1430,190 @@ export default function MapCanvas({
     eventPopupRef.current = null;
     poiPopupRef.current = null;
   }, []);
+
+  /** Запускає безперервне відстеження GPS (watchPosition, висока точність). */
+  const startGeolocation = useCallback(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsError('Браузер не підтримує геолокацію.');
+      return;
+    }
+    if (watchIdRef.current !== null) return;
+
+    setGpsActive(true);
+    gpsActiveRef.current = true;
+    setGpsError(null);
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (position) => {
+        const coords = position.coords;
+        const rawHeading = coords.heading;
+        const rawSpeed = coords.speed;
+        const fix: DriverFix = {
+          lon: coords.longitude,
+          lat: coords.latitude,
+          accuracy:
+            typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy)
+              ? coords.accuracy
+              : 20,
+          heading:
+            typeof rawHeading === 'number' &&
+            Number.isFinite(rawHeading) &&
+            rawHeading >= 0
+              ? normalizeHeading(rawHeading)
+              : null,
+          speed:
+            typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= 0
+              ? rawSpeed
+              : null,
+          timestamp: position.timestamp,
+        };
+
+        gpsFixRef.current = fix;
+        setGpsFix(fix);
+        setGpsError(null);
+
+        if (navModeRef.current === 'off') return;
+
+        const current = latestRef.current;
+        const activeRoute =
+          current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
+        if (!activeRoute) return;
+        const progress = computeRouteProgress(activeRoute, fix);
+        if (!progress) return;
+
+        const pending = collectPendingNavigationAlerts(
+          hazardsRef.current,
+          progress.progressKm,
+          alertedHazardKeysRef.current,
+        );
+        if (pending.length === 0) return;
+
+        for (const item of pending) alertedHazardKeysRef.current.add(item.key);
+        const nearest = pending[0];
+        setNavAlert(nearest);
+        if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
+        alertTimerRef.current = window.setTimeout(() => {
+          alertTimerRef.current = null;
+          setNavAlert((currentAlert) =>
+            currentAlert && currentAlert.key === nearest.key ? null : currentAlert,
+          );
+        }, NAV_ALERT_VISIBLE_MS);
+
+        if (soundEnabledRef.current) playNavigationBeep(nearest.kind);
+        if (typeof navigator.vibrate === 'function') {
+          navigator.vibrate(nearest.kind === 'camera' ? 80 : [80, 60, 80]);
+        }
+      },
+      (positionError) => {
+        let message = 'Не вдалося визначити місцезнаходження.';
+        if (positionError.code === 1) {
+          message = 'Доступ до геолокації заборонено. Дозвольте доступ у налаштуваннях браузера.';
+        } else if (positionError.code === 2) {
+          message = 'Не вдалося визначити місцезнаходження. Перевірте GPS.';
+        } else if (positionError.code === 3) {
+          message = 'Час очікування GPS вичерпано.';
+        }
+        if (watchIdRef.current !== null) {
+          navigator.geolocation.clearWatch(watchIdRef.current);
+          watchIdRef.current = null;
+        }
+        gpsActiveRef.current = false;
+        setGpsActive(false);
+        navModeRef.current = 'off';
+        setNavMode('off');
+        setGpsError(message);
+      },
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 },
+    );
+  }, []);
+
+  // Прибираємо GPS-спостереження й таймер попередження під час розмонтування.
+  useEffect(() => {
+    return () => {
+      if (
+        watchIdRef.current !== null &&
+        typeof navigator !== 'undefined' &&
+        'geolocation' in navigator
+      ) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      gpsActiveRef.current = false;
+      if (alertTimerRef.current !== null) {
+        window.clearTimeout(alertTimerRef.current);
+        alertTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  /**
+   * Кнопка «Моє місцезнаходження»: перший клік вмикає GPS і слідкування,
+   * далі — режим навігатора (курс угору, нахил 50°), далі — лише показ позиції.
+   */
+  const handleLocationClick = useCallback(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsError('Браузер не підтримує геолокацію.');
+      return;
+    }
+
+    if (soundEnabledRef.current) primeNavigationAudio();
+
+    if (!gpsActiveRef.current || watchIdRef.current === null) {
+      navModeRef.current = 'follow';
+      setNavMode('follow');
+      startGeolocation();
+      return;
+    }
+
+    if (navModeRef.current === 'off') {
+      navModeRef.current = 'follow';
+      setNavMode('follow');
+    } else if (navModeRef.current === 'follow') {
+      navModeRef.current = 'course_up';
+      setNavMode('course_up');
+    } else {
+      navModeRef.current = 'off';
+      setNavMode('off');
+    }
+  }, [startGeolocation]);
+
+  // Wake Lock: екран не гас, поки водій у режимі слідкування / навігатора.
+  const trackingActive = gpsActive && navMode !== 'off';
+  useEffect(() => {
+    if (!trackingActive) return undefined;
+
+    let cancelled = false;
+    const acquire = async () => {
+      if (cancelled || wakeLockRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      const sentinel = await acquireScreenWakeLock();
+      if (!sentinel) return;
+      if (cancelled) {
+        void sentinel.release().catch(() => undefined);
+        return;
+      }
+      wakeLockRef.current = sentinel;
+      sentinel.addEventListener?.('release', () => {
+        if (wakeLockRef.current === sentinel) wakeLockRef.current = null;
+      });
+    };
+
+    void acquire();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void acquire();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      const sentinel = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (sentinel) void sentinel.release().catch(() => undefined);
+    };
+  }, [trackingActive]);
 
   const openPoiPopup = useCallback(
     (poi: RoutePoi) => {
@@ -1420,6 +1873,7 @@ export default function MapCanvas({
     const container = containerRef.current;
     if (!container) return;
 
+    const driverAnimationState = driverAnimRef.current;
     let disposed = false;
 
     async function initMap(mapContainer: HTMLDivElement): Promise<void> {
@@ -1468,6 +1922,14 @@ export default function MapCanvas({
       map.on('moveend', notifyMapCenter);
       notifyMapCenter();
 
+      // Користувач сам потягнув карту — вимикаємо автослідкування, маркер авто лишається на місці.
+      map.on('dragstart', () => {
+        if (navModeRef.current !== 'off') {
+          navModeRef.current = 'off';
+          setNavMode('off');
+        }
+      });
+
       map.on('load', () => {
         if (disposed) return;
 
@@ -1485,6 +1947,39 @@ export default function MapCanvas({
         syncMarkers();
         syncEventMarkers();
         notifyMapCenter();
+
+        // Якщо GPS-фіксація вже прийшла до завантаження карти — одразу малюємо авто.
+        const initialFix = gpsFixRef.current;
+        if (initialFix) {
+          const initialRoute =
+            current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
+          const initialProgress = initialRoute
+            ? computeRouteProgress(initialRoute, initialFix)
+            : null;
+          const displayPosition = getDriverDisplayPosition(initialProgress, initialFix);
+          const heading = resolveDriverHeading(initialFix, initialProgress);
+          driverAnimRef.current.displayed = displayPosition;
+          driverAnimRef.current.heading = heading;
+          applyDriverData(map, displayPosition, heading, initialFix.accuracy);
+        }
+
+        // Пульсація контуру точності GPS (~20 fps, щоб не перевантажувати рендер карти).
+        let pulseUpdatedAt = 0;
+        const pulseLoop = (now: number) => {
+          if (disposed) return;
+          if (now - pulseUpdatedAt >= 50) {
+            pulseUpdatedAt = now;
+            const phase = (Math.sin(now / 450) + 1) / 2;
+            if (map.getLayer(DRIVER_PULSE_LAYER)) {
+              map.setPaintProperty(DRIVER_PULSE_LAYER, 'line-opacity', 0.18 + phase * 0.52);
+            }
+            if (map.getLayer(DRIVER_ACCURACY_LAYER)) {
+              map.setPaintProperty(DRIVER_ACCURACY_LAYER, 'fill-opacity', 0.08 + (1 - phase) * 0.12);
+            }
+          }
+          pulseRafRef.current = requestAnimationFrame(pulseLoop);
+        };
+        pulseRafRef.current = requestAnimationFrame(pulseLoop);
 
         const selectedRoute = current.routes.find(
           (route) => route.id === current.selectedRouteId,
@@ -1684,6 +2179,16 @@ export default function MapCanvas({
       for (const marker of eventMarkers.values()) marker.remove();
       eventMarkers.clear();
 
+      if (pulseRafRef.current !== null) {
+        cancelAnimationFrame(pulseRafRef.current);
+        pulseRafRef.current = null;
+      }
+      if (driverAnimationState.raf !== null) {
+        cancelAnimationFrame(driverAnimationState.raf);
+        driverAnimationState.raf = null;
+      }
+      driverAnimationState.displayed = null;
+
       mapRef.current?.remove();
       mapRef.current = null;
       maplibreRef.current = null;
@@ -1811,6 +2316,37 @@ export default function MapCanvas({
     fitMapToRoadRef(map, refSegments);
   }, [focusRef, roads]);
 
+  // Рух маркера водія, прив'язка до маршруту та ведення карти (слідкування / навігатор).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current || !gpsFix) return;
+
+    const displayPosition = getDriverDisplayPosition(navProgress, gpsFix);
+    const heading = resolveDriverHeading(
+      gpsFix,
+      navProgress,
+      driverAnimRef.current.heading,
+    );
+    animateDriverMarker(map, driverAnimRef, displayPosition, heading, gpsFix.accuracy);
+
+    if (navMode === 'follow') {
+      map.easeTo({
+        center: [displayPosition.lon, displayPosition.lat],
+        duration: NAV_FOLLOW_DURATION_MS,
+        essential: true,
+      });
+    } else if (navMode === 'course_up') {
+      map.easeTo({
+        center: [displayPosition.lon, displayPosition.lat],
+        bearing: heading,
+        pitch: NAV_COURSE_PITCH,
+        zoom: Math.max(map.getZoom(), NAV_COURSE_ZOOM),
+        duration: NAV_FOLLOW_DURATION_MS,
+        essential: true,
+      });
+    }
+  }, [gpsFix, navProgress, navMode]);
+
   // Підганяємо камеру під новий обраний маршрут. Перерахування метрик
   // (наприклад, після нового відгуку) не повинно рухати карту.
   useEffect(() => {
@@ -1821,12 +2357,139 @@ export default function MapCanvas({
     if (selected) fitMapToRoute(map, selected);
   }, [selectedRouteId]);
 
+  const isTracking = gpsActive && navMode !== 'off';
+  const locationButtonLabel =
+    navMode === 'course_up'
+      ? 'Навігатор'
+      : navMode === 'follow'
+        ? 'Слідкування'
+        : 'Моє місцезнаходження';
+  const locationButtonAriaLabel = !gpsActive
+    ? 'Моє місцезнаходження: показати позицію на карті'
+    : navMode === 'off'
+      ? 'Моє місцезнаходження: увімкнути слідкування'
+      : navMode === 'follow'
+        ? 'Слідкування за місцезнаходженням: увімкнути режим навігатора'
+        : 'Режим навігатора: вимкнути слідкування';
+
   return (
-    <div
-      ref={containerRef}
-      className="absolute inset-0 h-full w-full"
-      role="application"
-      aria-label="Інтерактивна карта якості автомобільних доріг України"
-    />
+    <div className="absolute inset-0">
+      <div
+        ref={containerRef}
+        className="absolute inset-0 h-full w-full"
+        role="application"
+        aria-label="Інтерактивна карта якості автомобільних доріг України"
+      />
+
+      <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex flex-col items-center gap-2 px-3 md:top-4">
+        {navMode !== 'off' && navAlert && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="vialy-nav-alert pointer-events-auto flex w-full max-w-[min(92vw,560px)] items-start gap-2.5 rounded-2xl border-2 border-red-500 bg-red-600 px-4 py-3 text-white shadow-[0_18px_45px_-12px_rgba(185,28,28,0.8)]"
+          >
+            <span className="mt-0.5 shrink-0 text-lg leading-none" aria-hidden="true">
+              ⚠️
+            </span>
+            <span className="flex-1 text-sm font-extrabold leading-snug sm:text-base">
+              {navAlert.message}
+            </span>
+            <button
+              type="button"
+              onClick={() => setNavAlert(null)}
+              aria-label="Закрити попередження"
+              title="Закрити попередження"
+              className="-mr-1 -mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white/85 transition hover:bg-white/15 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="pointer-events-none absolute right-3 bottom-60 z-30 flex flex-col items-end gap-2 md:right-4 md:bottom-64">
+        {gpsError && (
+          <div
+            role="alert"
+            className="pointer-events-auto max-w-[260px] rounded-xl border border-red-200 bg-red-50/95 px-3 py-2 text-[11px] font-semibold leading-snug text-red-700 shadow-md backdrop-blur"
+          >
+            {gpsError}
+          </div>
+        )}
+
+        {isTracking && selectedRoute && navProgress && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="vialy-nav-progress pointer-events-auto flex max-w-[260px] flex-col items-end gap-0.5 rounded-2xl border border-blue-200/80 bg-white/95 px-3.5 py-2 text-right text-xs font-bold text-slate-800 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.35)] backdrop-blur-md"
+          >
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-blue-600">
+              <span aria-hidden="true">{navMode === 'course_up' ? '🧭' : '🎯'}</span>
+              {navMode === 'course_up' ? 'Режим навігатора' : 'Слідкування'}
+            </span>
+            <span>{formatNavRemaining(navProgress.remainingKm, navProgress.remainingMinutes)}</span>
+          </div>
+        )}
+
+        {isTracking && !gpsFix && !gpsError && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto rounded-xl border border-blue-100 bg-white/95 px-3 py-2 text-[11px] font-semibold text-blue-700 shadow-md backdrop-blur"
+          >
+            Визначаємо місцезнаходження…
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !soundEnabledRef.current;
+            soundEnabledRef.current = next;
+            setSoundEnabled(next);
+            if (next) primeNavigationAudio();
+          }}
+          aria-label={
+            soundEnabled
+              ? 'Вимкнути звук попереджень'
+              : 'Увімкнути звук попереджень'
+          }
+          aria-pressed={soundEnabled}
+          title={
+            soundEnabled
+              ? 'Звук попереджень увімкнено — натисніть, щоб вимкнути'
+              : 'Звук попереджень вимкнено — натисніть, щоб увімкнути'
+          }
+          className="vialy-nav-sound-button pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200/90 bg-white/95 text-slate-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+        >
+          {soundEnabled ? (
+            <Volume2 className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <VolumeX className="h-4 w-4" aria-hidden="true" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleLocationClick}
+          aria-label={locationButtonAriaLabel}
+          title={locationButtonAriaLabel}
+          className={`vialy-location-button pointer-events-auto inline-flex h-11 items-center gap-2 rounded-full border px-3 text-xs font-bold shadow-[0_12px_30px_-10px_rgba(15,23,42,0.45)] backdrop-blur-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            navMode === 'course_up'
+              ? 'border-sky-400/70 bg-linear-to-r from-blue-600 to-sky-500 text-white hover:from-blue-700 hover:to-sky-600'
+              : navMode === 'follow'
+                ? 'border-blue-500 bg-blue-600 text-white hover:bg-blue-700'
+                : 'border-slate-200/90 bg-white/95 text-slate-800 hover:border-blue-300 hover:bg-blue-50'
+          }`}
+        >
+          {navMode === 'off' ? (
+            <Crosshair className="h-5 w-5 shrink-0" aria-hidden="true" />
+          ) : (
+            <Navigation className="h-5 w-5 shrink-0" aria-hidden="true" />
+          )}
+          <span className="hidden sm:inline">{locationButtonLabel}</span>
+        </button>
+      </div>
+    </div>
   );
 }
