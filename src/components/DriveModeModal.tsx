@@ -81,6 +81,8 @@ export default function DriveModeModal({
 
   const handleClose = useCallback(() => {
     if (phase === 'driving' || publishingRef.current) return;
+    // Якщо закриваємо під час запуску — скасовуємо старт і прибираємо ресурси.
+    if (detector.isStarting) detector.stop();
     detector.clearError();
     setOutcome(null);
     setPublishError(null);
@@ -100,6 +102,8 @@ export default function DriveModeModal({
   }, [handleClose, phase]);
 
   const handleStart = useCallback(async () => {
+    // Важливо: detector.start() викликається синхронно в обробнику кліку,
+    // щоб iOS Safari дозволив requestPermission() до першого await.
     const started = await detector.start();
     if (started) {
       setOutcome(null);

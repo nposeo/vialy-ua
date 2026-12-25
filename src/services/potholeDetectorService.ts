@@ -76,20 +76,29 @@ function hasDeviceMotionSupport(): boolean {
   return typeof window !== 'undefined' && 'DeviceMotionEvent' in window;
 }
 
-async function requestMotionPermission(): Promise<'granted' | 'denied' | 'unsupported'> {
+/**
+ * Запитує доступ до акселерометра. iOS Safari вимагає, щоб
+ * `requestPermission()` викликався синхронно в обробнику жесту користувача
+ * (до будь-якого `await`), тому тут навмисно немає async/await до виклику.
+ */
+function requestMotionPermission(): Promise<'granted' | 'denied' | 'unsupported'> {
   const ctor = getMotionEventCtor();
-  if (!hasDeviceMotionSupport() || !ctor) return 'unsupported';
+  if (!hasDeviceMotionSupport() || !ctor) return Promise.resolve('unsupported');
 
   if (typeof ctor.requestPermission === 'function') {
+    let request: Promise<'granted' | 'denied'>;
     try {
-      const result = await ctor.requestPermission();
-      return result === 'granted' ? 'granted' : 'denied';
+      request = ctor.requestPermission();
     } catch {
-      return 'denied';
+      return Promise.resolve('denied');
     }
+    return request.then(
+      (result) => (result === 'granted' ? 'granted' : 'denied'),
+      () => 'denied',
+    );
   }
 
-  return 'granted';
+  return Promise.resolve('granted');
 }
 
 function createUuid(): string {
@@ -175,6 +184,7 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const startTokenRef = useRef(0);
 
   const showFlash = useCallback((severity: 'medium' | 'high') => {
     setFlashSeverity(severity);
@@ -342,6 +352,11 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
         void sentinel.release().catch(() => undefined);
         return;
       }
+      const previous = wakeLockRef.current;
+      if (previous && previous !== sentinel) {
+        wakeLockRef.current = null;
+        void previous.release().catch(() => undefined);
+      }
       wakeLockRef.current = sentinel;
       setWakeLockActive(true);
     } catch {
@@ -360,6 +375,8 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
   }, [acquireWakeLock]);
 
   const cleanupResources = useCallback(() => {
+    // Інвалідуємо незавершений start(), щоб він не залишив ресурси після stop/unmount.
+    startTokenRef.current += 1;
     runningRef.current = false;
 
     if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -369,12 +386,15 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('devicemotion', handleDeviceMotion);
-      window.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
 
     if (wakeLockRef.current) {
-      void wakeLockRef.current.release().catch(() => undefined);
+      const sentinel = wakeLockRef.current;
       wakeLockRef.current = null;
+      void sentinel.release().catch(() => undefined);
     }
     setWakeLockActive(false);
 
@@ -385,7 +405,9 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
     }
 
     if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(flashTimerRef.current);
+      }
       flashTimerRef.current = null;
     }
   }, [handleDeviceMotion, handleVisibilityChange]);
@@ -393,13 +415,17 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
   const start = useCallback(async (): Promise<boolean> => {
     if (runningRef.current) return true;
 
+    const token = ++startTokenRef.current;
     setIsStarting(true);
     setError(null);
     setSensorWarning(null);
     setLocationWarning(null);
 
     try {
+      // requestMotionPermission() синхронно викликає deviceMotionEvent.requestPermission()
+      // до першого await — це вимога iOS Safari.
       const permission = await requestMotionPermission();
+      if (startTokenRef.current !== token) return false;
       if (permission === 'denied') {
         // На ПК або без дозволу детектор працює в режимі GPS + симуляції удару.
         setSensorWarning(
@@ -445,7 +471,9 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
 
       if (typeof window !== 'undefined') {
         window.addEventListener('devicemotion', handleDeviceMotion);
-        window.addEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
       }
 
       if (typeof navigator !== 'undefined' && 'geolocation' in navigator && navigator.geolocation) {
@@ -471,12 +499,18 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
       }
 
       await acquireWakeLock();
+      if (startTokenRef.current !== token) {
+        // Поїздку зупинили або компонент розмонтували, поки чекали дозволи.
+        cleanupResources();
+        return false;
+      }
       return true;
     } finally {
       setIsStarting(false);
     }
   }, [
     acquireWakeLock,
+    cleanupResources,
     handleDeviceMotion,
     handlePosition,
     handleVisibilityChange,
@@ -532,9 +566,8 @@ export function usePotholeDetector(options: UsePotholeDetectorOptions): UsePotho
 
   useEffect(() => {
     return () => {
-      if (runningRef.current) {
-        cleanupResources();
-      }
+      // Прибираємо всі ресурси й на випадок розмонтування посеред запуску/поїздки.
+      cleanupResources();
     };
   }, [cleanupResources]);
 

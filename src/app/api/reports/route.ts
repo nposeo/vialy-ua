@@ -96,7 +96,11 @@ async function handleDriveSessionRequest(
 
     if (error) {
       console.error('submit_drive_session failed:', error.message);
-      if (error.code === 'PGRST202' || error.message.includes('submit_drive_session')) {
+      if (
+        error.code === 'PGRST202' ||
+        error.code === '42883' ||
+        /could not find the function|schema cache/i.test(error.message)
+      ) {
         return errorResponse(
           'База даних ще не оновлена для режиму поїздки. Застосуйте міграцію supabase/migrations/20261225_drive_mode.sql.',
           503,
