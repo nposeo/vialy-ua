@@ -1,6 +1,7 @@
 import type { Feature, LineString } from 'geojson';
 import type { RouteCamera } from '@/types/camera';
 import type { RoadEvent } from '@/types/event';
+import type { RoutePoi } from '@/types/poi';
 
 /** Координата у форматі GeoJSON: [довгота, широта]. */
 export type LngLatTuple = [number, number];
@@ -162,6 +163,8 @@ export interface RouteAlternative {
   cameras: RouteCamera[];
   /** Активні живі події в радіусі 100 м від лінії маршруту (етап 7). */
   events: RoadEvent[];
+  /** АЗС і шиномонтажі в радіусі 250 м від лінії маршруту (етап 12). */
+  pois: RoutePoi[];
   metrics: RouteMetrics;
 }
 

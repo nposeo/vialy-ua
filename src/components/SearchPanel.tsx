@@ -32,6 +32,11 @@ import {
   X,
 } from 'lucide-react';
 import FuelCalculator from '@/components/FuelCalculator';
+import {
+  POI_TYPE_META,
+  formatPoiKmShort,
+  formatPoiMarkerLabel,
+} from '@/lib/pois';
 import { DebouncedGeocoder } from '@/services/geocodingService';
 import { formatDistance, formatDuration, pickBestRoute } from '@/services/routingService';
 import {
@@ -52,6 +57,7 @@ import {
   type RouteMode,
 } from '@/types/road';
 import { formatRouteEventsWarning } from '@/types/event';
+import type { PoiType, RoutePoi } from '@/types/poi';
 
 interface SearchPanelProps {
   origin: GeocodingResult | null;
@@ -73,6 +79,8 @@ interface SearchPanelProps {
   routingError: string | null;
   /** Відкриває модальне вікно «Топ водіїв тижня» (кнопка з кубком у шапці на мобільних). */
   onOpenLeaderboard?: () => void;
+  /** Центрує карту на POI, вибраному зі списку «по дорозі». */
+  onShowPoiOnMap: (poi: RoutePoi) => void;
 }
 
 interface AddressFieldProps {
@@ -400,6 +408,12 @@ function formatRouteKm(km: number): string {
   return `${Math.round(km)} км`;
 }
 
+const POI_FILTER_OPTIONS: ReadonlyArray<{ value: 'all' | PoiType; label: string }> = [
+  { value: 'all', label: 'Всі' },
+  { value: 'fuel', label: '⛽ АЗС' },
+  { value: 'tyres', label: '🛞 Шиномонтаж' },
+];
+
 function RouteSummary({
   route,
   mode,
@@ -408,6 +422,7 @@ function RouteSummary({
   fastRoute,
   fuelSettings,
   onFuelSettingsChange,
+  onShowPoiOnMap,
 }: {
   route: RouteAlternative;
   mode: RouteMode;
@@ -417,11 +432,17 @@ function RouteSummary({
   fastRoute: RouteAlternative | null;
   fuelSettings: FuelSettings;
   onFuelSettingsChange: (settings: FuelSettings) => void;
+  onShowPoiOnMap: (poi: RoutePoi) => void;
 }) {
   const [camerasOpen, setCamerasOpen] = useState(false);
+  const [poisOpen, setPoisOpen] = useState(false);
+  const [poiFilter, setPoiFilter] = useState<'all' | PoiType>('all');
   const { metrics } = route;
   const routeCameras = route.cameras ?? [];
   const routeEvents = route.events ?? [];
+  const routePois = route.pois ?? [];
+  const filteredPois =
+    poiFilter === 'all' ? routePois : routePois.filter((poi) => poi.type === poiFilter);
   const eventsWarning = formatRouteEventsWarning(routeEvents);
   const distanceKm = getRouteDistanceKm(route);
   const fastDistanceKm = fastRoute ? getRouteDistanceKm(fastRoute) : null;
@@ -563,6 +584,96 @@ function RouteSummary({
         </p>
       )}
 
+      <div className="mt-2.5 border-t border-slate-200/80 pt-2.5">
+        <button
+          type="button"
+          onClick={() => setPoisOpen((open) => !open)}
+          aria-expanded={poisOpen}
+          aria-controls={`route-pois-${route.id}`}
+          className="flex w-full items-center justify-between gap-2 rounded-lg text-left text-xs font-semibold text-slate-800 transition hover:text-sky-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+        >
+          <span className="min-w-0">
+            ⛽ АЗС та шиномонтажі по дорозі (знайдено: {routePois.length})
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+              poisOpen ? 'rotate-180' : ''
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+
+        {poisOpen && (
+          <div id={`route-pois-${route.id}`}>
+            <div
+              role="group"
+              aria-label="Фільтр об’єктів по дорозі"
+              className="mt-2 flex flex-wrap gap-1.5"
+            >
+              {POI_FILTER_OPTIONS.map((option) => {
+                const isActive = poiFilter === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setPoiFilter(option.value)}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                      isActive
+                        ? 'border-sky-300 bg-sky-50 text-sky-800'
+                        : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:text-slate-700'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredPois.length === 0 ? (
+              <p className="mt-2 text-[11px] text-slate-500">
+                {routePois.length === 0
+                  ? 'На маршруті не знайдено АЗС або шиномонтажів.'
+                  : 'У цій категорії нічого не знайдено.'}
+              </p>
+            ) : (
+              <ol
+                aria-label="АЗС і шиномонтажі на маршруті за порядком"
+                className="vialy-route-pois mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1"
+              >
+                {filteredPois.map((poi, index) => (
+                  <li
+                    key={`${poi.id}-${index}`}
+                    className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/70"
+                  >
+                    <span className="min-w-11 shrink-0 rounded-md bg-sky-50 px-1.5 py-0.5 text-center text-[10px] font-bold tabular-nums text-sky-700">
+                      {formatPoiKmShort(poi.km)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[11px] font-semibold leading-snug text-slate-800">
+                        {POI_TYPE_META[poi.type].icon} {poi.name}
+                      </span>
+                      <span className="block text-[10px] leading-snug text-slate-500">
+                        {POI_TYPE_META[poi.type].label}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onShowPoiOnMap(poi)}
+                      aria-label={`Показати на карті: ${formatPoiMarkerLabel(poi)}`}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      <MapPin className="h-3 w-3" aria-hidden="true" />
+                      Показати на карті
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5">
         <span className="text-[11px] text-slate-500">
           {totalRoutes > 1
@@ -608,6 +719,7 @@ export default function SearchPanel({
   isRouting,
   routingError,
   onOpenLeaderboard,
+  onShowPoiOnMap,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -789,6 +901,7 @@ export default function SearchPanel({
             fastRoute={fastRoute}
             fuelSettings={fuelSettings}
             onFuelSettingsChange={handleFuelSettingsChange}
+            onShowPoiOnMap={onShowPoiOnMap}
           />
         )}
 

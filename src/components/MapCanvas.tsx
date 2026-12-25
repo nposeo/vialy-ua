@@ -11,6 +11,8 @@ import type {
   Popup,
 } from 'maplibre-gl';
 import type { CamerasData } from '@/types/camera';
+import { POI_TYPE_META, formatPoiMarkerLabel } from '@/lib/pois';
+import type { RoutePoi } from '@/types/poi';
 import { hasFlaggedEvent } from '@/utils/moderation';
 import {
   getRoadEventTypeMeta,
@@ -38,6 +40,8 @@ interface MapCanvasProps {
   highlightedCameraIds: ReadonlySet<string>;
   routes: RouteAlternative[];
   selectedRouteId: string | null;
+  /** POI, на який карта має навестись із панелі маршруту («Показати на карті»). */
+  focusedPoi?: { poi: RoutePoi; requestId: number } | null;
   selectedRoadId: string | null;
   /** Ділянка, до якої карта має плавно перелетіти (з параметра ?road={id}). */
   focusRoadId: string | null;
@@ -699,6 +703,44 @@ function createEventMarkerElement(event: RoadEvent): HTMLButtonElement {
   return element;
 }
 
+/** Маркер POI на активному маршруті: кругла кнопка з іконкою типу (⛽ / 🛞). */
+function createPoiMarkerElement(poi: RoutePoi): HTMLButtonElement {
+  const meta = POI_TYPE_META[poi.type];
+  const label = formatPoiMarkerLabel(poi);
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.className = `vialy-poi-marker vialy-poi-marker--${poi.type}`;
+  element.title = label;
+  element.setAttribute('aria-label', label);
+
+  const emoji = document.createElement('span');
+  emoji.className = 'vialy-poi-marker__emoji';
+  emoji.setAttribute('aria-hidden', 'true');
+  emoji.textContent = meta.icon;
+  element.appendChild(emoji);
+
+  return element;
+}
+
+/** Вміст попапа POI: тип, назва мережі та кілометр від старту маршруту. */
+function createPoiPopupContent(poi: RoutePoi): HTMLDivElement {
+  const meta = POI_TYPE_META[poi.type];
+  const root = document.createElement('div');
+  root.className = 'vialy-poi-popup';
+
+  const badge = document.createElement('div');
+  badge.className = 'vialy-poi-popup__badge';
+  badge.textContent = `${meta.icon} ${meta.label}`;
+  root.appendChild(badge);
+
+  const title = document.createElement('div');
+  title.className = 'vialy-poi-popup__title';
+  title.textContent = formatPoiMarkerLabel(poi);
+  root.appendChild(title);
+
+  return root;
+}
+
 function formatEventAddedAgo(createdAt: string): string {
   const createdMs = new Date(createdAt).getTime();
   if (!Number.isFinite(createdMs)) return 'щойно';
@@ -918,6 +960,7 @@ export default function MapCanvas({
   highlightedCameraIds,
   routes,
   selectedRouteId,
+  focusedPoi = null,
   selectedRoadId,
   focusRoadId,
   focusRef,
@@ -941,6 +984,7 @@ export default function MapCanvas({
   const camerasFetchStartedRef = useRef(false);
   const popupRef = useRef<Popup | null>(null);
   const eventPopupRef = useRef<{ popup: Popup; eventId: number } | null>(null);
+  const poiPopupRef = useRef<{ popup: Popup; poiId: string } | null>(null);
   const lastFocusedRoadIdRef = useRef<string | null>(null);
   const lastFocusedRefRef = useRef<string | null>(null);
   const markersRef = useRef<{ origin: Marker | null; destination: Marker | null }>({
@@ -948,6 +992,7 @@ export default function MapCanvas({
     destination: null,
   });
   const eventMarkersRef = useRef<Map<number, Marker>>(new Map());
+  const poiMarkersRef = useRef<Map<string, { marker: Marker; key: string }>>(new Map());
 
   /** Актуальні пропси для обробників картки, які створюються один раз. */
   const latestRef = useRef({
@@ -1002,7 +1047,37 @@ export default function MapCanvas({
     popupRef.current?.remove();
     popupRef.current = null;
     eventPopupRef.current = null;
+    poiPopupRef.current = null;
   }, []);
+
+  const openPoiPopup = useCallback(
+    (poi: RoutePoi) => {
+      const map = mapRef.current;
+      const maplibre = maplibreRef.current;
+      if (!map || !maplibre) return;
+
+      closeCameraPopup();
+      const popup = new maplibre.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        offset: 16,
+        maxWidth: '268px',
+        className: 'vialy-poi-popup-wrap',
+      })
+        .setLngLat([poi.lon, poi.lat])
+        .setDOMContent(createPoiPopupContent(poi))
+        .addTo(map);
+
+      popup.on('close', () => {
+        if (popupRef.current === popup) popupRef.current = null;
+        if (poiPopupRef.current?.popup === popup) poiPopupRef.current = null;
+      });
+
+      popupRef.current = popup;
+      poiPopupRef.current = { popup, poiId: poi.id };
+    },
+    [closeCameraPopup],
+  );
 
   const openEventPopup = useCallback(
     (event: RoadEvent) => {
@@ -1135,6 +1210,57 @@ export default function MapCanvas({
       markers.set(event.id, marker);
     }
   }, [closeCameraPopup, openEventPopup]);
+
+  /** Синхронізує маркери АЗС і шиномонтажів лише для точок активного маршруту. */
+  const syncPoiMarkers = useCallback(() => {
+    const map = mapRef.current;
+    const maplibre = maplibreRef.current;
+    if (!map || !maplibre) return;
+
+    const current = latestRef.current;
+    const route = current.routes.find((item) => item.id === current.selectedRouteId);
+    const pois = route?.pois ?? [];
+    const markers = poiMarkersRef.current;
+    const activeIds = new Set(pois.map((poi) => poi.id));
+
+    for (const [poiId, entry] of Array.from(markers.entries())) {
+      if (!activeIds.has(poiId)) {
+        entry.marker.remove();
+        markers.delete(poiId);
+        if (poiPopupRef.current?.poiId === poiId) closeCameraPopup();
+      }
+    }
+
+    for (const poi of pois) {
+      const key = `${poi.type}|${poi.name}|${poi.km}`;
+      const existing = markers.get(poi.id);
+      if (existing) {
+        if (existing.key !== key) {
+          const element = existing.marker.getElement() as HTMLButtonElement;
+          const label = formatPoiMarkerLabel(poi);
+          element.title = label;
+          element.setAttribute('aria-label', label);
+          existing.key = key;
+        }
+        continue;
+      }
+
+      const element = createPoiMarkerElement(poi);
+      element.addEventListener('click', (clickEvent) => {
+        clickEvent.preventDefault();
+        clickEvent.stopPropagation();
+        const latest = latestRef.current;
+        const latestRoute = latest.routes.find((item) => item.id === latest.selectedRouteId);
+        const latestPoi = latestRoute?.pois.find((item) => item.id === poi.id);
+        if (latestPoi) openPoiPopup(latestPoi);
+      });
+
+      const marker = new maplibre.Marker({ element, anchor: 'center' })
+        .setLngLat([poi.lon, poi.lat])
+        .addTo(map);
+      markers.set(poi.id, { marker, key });
+    }
+  }, [closeCameraPopup, openPoiPopup]);
 
   const syncMarkers = useCallback(() => {
     const map = mapRef.current;
@@ -1296,6 +1422,7 @@ export default function MapCanvas({
         applyCameraVisibility(map, current.showCameras);
         syncMarkers();
         syncEventMarkers();
+        syncPoiMarkers();
         notifyMapCenter();
 
         const selectedRoute = current.routes.find(
@@ -1455,6 +1582,7 @@ export default function MapCanvas({
       popupRef.current?.remove();
       popupRef.current = null;
       eventPopupRef.current = null;
+      poiPopupRef.current = null;
       lastFocusedRoadIdRef.current = null;
       lastFocusedRefRef.current = null;
 
@@ -1469,6 +1597,12 @@ export default function MapCanvas({
       for (const marker of eventMarkers.values()) marker.remove();
       eventMarkers.clear();
 
+      // poiMarkersRef — стабільна Map для маркерів POI (не вузол React).
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      const poiMarkers = poiMarkersRef.current;
+      for (const entry of poiMarkers.values()) entry.marker.remove();
+      poiMarkers.clear();
+
       mapRef.current?.remove();
       mapRef.current = null;
       maplibreRef.current = null;
@@ -1476,7 +1610,7 @@ export default function MapCanvas({
         delete (window as Window & { __vialyMap?: MapLibreMap }).__vialyMap;
       }
     };
-  }, [syncMarkers, syncEventMarkers, closeCameraPopup]);
+  }, [syncMarkers, syncEventMarkers, syncPoiMarkers, closeCameraPopup]);
 
   // Оновлення даних доріг (наприклад, після нового відгуку) — колір перераховує вираз шару.
   useEffect(() => {
@@ -1529,6 +1663,39 @@ export default function MapCanvas({
   useEffect(() => {
     syncEventMarkers();
   }, [roadEvents, syncEventMarkers]);
+
+  // Маркери АЗС і шиномонтажів: лише для точок активного (обраного) маршруту.
+  useEffect(() => {
+    syncPoiMarkers();
+  }, [routes, selectedRouteId, syncPoiMarkers]);
+
+  // Центрування на POI з панелі маршруту («Показати на карті»).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusedPoi) return;
+
+    const show = () => {
+      const { poi } = focusedPoi;
+      closeCameraPopup();
+      map.easeTo({
+        center: [poi.lon, poi.lat],
+        zoom: Math.max(map.getZoom(), 13),
+        duration: 500,
+        essential: true,
+      });
+      openPoiPopup(poi);
+    };
+
+    if (!layersReadyRef.current) {
+      map.once('load', show);
+      return () => {
+        map.off('load', show);
+      };
+    }
+
+    show();
+    return undefined;
+  }, [focusedPoi, closeCameraPopup, openPoiPopup]);
 
   // Переліт до ділянки з посилання ?road={id}, щойно відомі і геометрія, і карта.
   useEffect(() => {

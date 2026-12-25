@@ -33,6 +33,7 @@ import {
 } from '@/services/routingService';
 import type { CamerasData } from '@/types/camera';
 import type { DriverProfile } from '@/types/gamification';
+import type { RoutePoi } from '@/types/poi';
 import {
   isRoadEventActive,
   type RoadEvent,
@@ -184,6 +185,8 @@ export default function HomeClient() {
 
   const [mode, setMode] = useState<RouteMode>('fast');
   const [routes, setRoutes] = useState<RouteAlternative[]>([]);
+  const [poiFocus, setPoiFocus] = useState<{ poi: RoutePoi; requestId: number } | null>(null);
+  const poiFocusRequestRef = useRef(0);
   const [isRouting, setIsRouting] = useState(false);
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
@@ -555,8 +558,16 @@ export default function HomeClient() {
 
   const clearRouteState = useCallback(() => {
     setRoutes([]);
+    setPoiFocus(null);
     setRoutingError(null);
     setIsRouting(false);
+  }, []);
+
+  // Кнопка «Показати на карті» в блоці АЗС/шиномонтажів: новий requestId
+  // гарантує повторне центрування навіть на той самий об’єкт.
+  const handleShowPoiOnMap = useCallback((poi: RoutePoi) => {
+    poiFocusRequestRef.current += 1;
+    setPoiFocus({ poi, requestId: poiFocusRequestRef.current });
   }, []);
 
   const handleOriginChange = useCallback(
@@ -724,6 +735,7 @@ export default function HomeClient() {
         highlightedCameraIds={highlightedCameraIds}
         routes={routes}
         selectedRouteId={selectedRouteId}
+        focusedPoi={poiFocus}
         selectedRoadId={selectedRoadId}
         focusRoadId={focusRoadId}
         focusRef={focusRoadRef}
@@ -759,6 +771,7 @@ export default function HomeClient() {
         isRouting={isRouting}
         routingError={routingError}
         onOpenLeaderboard={handleOpenLeaderboard}
+        onShowPoiOnMap={handleShowPoiOnMap}
       />
 
       <button

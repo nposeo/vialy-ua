@@ -1,11 +1,20 @@
-import { bbox, length, lineString, point, pointToLineDistance } from '@turf/turf';
+import {
+  bbox,
+  length,
+  lineString,
+  nearestPointOnLine,
+  point,
+  pointToLineDistance,
+} from '@turf/turf';
 import type { Feature, LineString, Point } from 'geojson';
+import { POI_BBOX_PAD_DEG, POI_ROUTE_RADIUS_KM, isPoiType } from '@/lib/pois';
 import type { CameraFeature, RouteCamera } from '@/types/camera';
 import {
   ROAD_EVENT_ROUTE_RADIUS_KM,
   isRoadEventActive,
   type RoadEvent,
 } from '@/types/event';
+import type { PoiFeature, RoutePoi } from '@/types/poi';
 import type {
   LngLatTuple,
   MapPoint,
@@ -16,6 +25,7 @@ import type {
 } from '@/types/road';
 
 const ROUTE_ENDPOINT = '/api/route';
+const POIS_URL = '/pois.geojson';
 const MAX_ALTERNATIVES = 3;
 
 /** Крок дискретизації маршруту для оцінки покриття, км. */
@@ -52,6 +62,172 @@ interface OsrmResponse {
   code: string;
   message?: string;
   routes?: OsrmRoute[];
+}
+
+let poisCache: readonly PoiFeature[] | null = null;
+let poisLoadPromise: Promise<readonly PoiFeature[]> | null = null;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Перевіряє та нормалізує GeoJSON із /pois.geojson. */
+function normalizePois(data: unknown): PoiFeature[] | null {
+  if (!isRecord(data) || data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
+    return null;
+  }
+
+  const features: PoiFeature[] = [];
+  const seenIds = new Set<string>();
+
+  data.features.forEach((raw: unknown, index: number) => {
+    if (!isRecord(raw) || raw.type !== 'Feature') return;
+
+    const geometry = raw.geometry;
+    if (
+      !isRecord(geometry) ||
+      geometry.type !== 'Point' ||
+      !Array.isArray(geometry.coordinates) ||
+      geometry.coordinates.length < 2
+    ) {
+      return;
+    }
+
+    const lon = Number(geometry.coordinates[0]);
+    const lat = Number(geometry.coordinates[1]);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
+
+    const props = raw.properties;
+    if (!isRecord(props) || !isPoiType(props.type)) return;
+
+    const rawId =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : typeof props.id === 'string' && props.id.trim()
+          ? props.id.trim()
+          : `poi-${index}`;
+    if (seenIds.has(rawId)) return;
+    seenIds.add(rawId);
+
+    const name =
+      typeof props.name === 'string' && props.name.trim()
+        ? props.name.trim()
+        : props.type === 'fuel'
+          ? 'АЗС'
+          : 'Шиномонтаж / СТО';
+
+    features.push({
+      type: 'Feature',
+      id: rawId,
+      properties: { id: rawId, type: props.type, name },
+      geometry: { type: 'Point', coordinates: [lon, lat] },
+    });
+  });
+
+  return features;
+}
+
+/**
+ * Завантажує /pois.geojson один раз і кешує в пам’яті до кінця сесії.
+ * Повторні виклики (зокрема для альтернативних маршрутів) не роблять мережевих запитів.
+ */
+export async function loadPois(): Promise<readonly PoiFeature[]> {
+  if (poisCache) return poisCache;
+
+  if (!poisLoadPromise) {
+    poisLoadPromise = fetch(POIS_URL)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return (await response.json()) as unknown;
+      })
+      .then((data) => {
+        const normalized = normalizePois(data);
+        if (!normalized) throw new Error('Некоректний формат /pois.geojson');
+        poisCache = normalized;
+        return normalized;
+      })
+      .catch((error: unknown) => {
+        poisLoadPromise = null;
+        throw error;
+      });
+  }
+
+  return poisLoadPromise;
+}
+
+/** Уже завантажений список POI (порожній, якщо ще не завантажували). */
+export function getCachedPois(): readonly PoiFeature[] {
+  return poisCache ?? [];
+}
+
+/**
+ * Знаходить АЗС і шиномонтажі в радіусі 250 м від лінії маршруту.
+ *
+ * Спочатку точки швидко відсіюються за bbox маршруту із запасом 0.05°,
+ * потім точна відстань перевіряється через @turf/turf `pointToLineDistance`,
+ * а кілометр від старту — через `nearestPointOnLine` (location у км).
+ * Результат відсортований за порядком слідування від старту.
+ */
+export function findPoisOnRoute(
+  coordinates: readonly LngLatTuple[],
+  pois: readonly PoiFeature[],
+): RoutePoi[] {
+  if (coordinates.length < 2 || pois.length === 0) return [];
+
+  const routeLine = lineString(coordinates as LngLatTuple[]);
+  const [minLon, minLat, maxLon, maxLat] = bbox(routeLine) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  const minLonPad = minLon - POI_BBOX_PAD_DEG;
+  const maxLonPad = maxLon + POI_BBOX_PAD_DEG;
+  const minLatPad = minLat - POI_BBOX_PAD_DEG;
+  const maxLatPad = maxLat + POI_BBOX_PAD_DEG;
+
+  const matches: RoutePoi[] = [];
+
+  for (const poi of pois) {
+    const [lon, lat] = poi.geometry.coordinates;
+    if (
+      lon < minLonPad ||
+      lon > maxLonPad ||
+      lat < minLatPad ||
+      lat > maxLatPad
+    ) {
+      continue;
+    }
+
+    const poiPoint = point([lon, lat]);
+    const distanceKm = pointToLineDistance(poiPoint, routeLine, {
+      units: 'kilometers',
+    });
+    if (distanceKm > POI_ROUTE_RADIUS_KM) continue;
+
+    const snapped = nearestPointOnLine(routeLine, poiPoint, {
+      units: 'kilometers',
+    });
+    const locationKm = Number(snapped.properties?.location);
+    if (!Number.isFinite(locationKm) || locationKm < 0) continue;
+
+    matches.push({
+      id: poi.properties.id,
+      type: poi.properties.type,
+      name: poi.properties.name,
+      lon,
+      lat,
+      km: Math.round(locationKm * 10) / 10,
+    });
+  }
+
+  matches.sort(
+    (a, b) =>
+      a.km - b.km ||
+      a.name.localeCompare(b.name, 'uk') ||
+      a.id.localeCompare(b.id),
+  );
+  return matches;
 }
 
 interface PreparedRoad {
@@ -505,11 +681,13 @@ function evaluateRoute(
   routeId: string,
   cameras: CameraFeature[],
   events: readonly RoadEvent[] = [],
+  pois: readonly PoiFeature[] = [],
 ): RouteAlternative {
   const coordinates = route.geometry.coordinates;
   const routeLine = lineString(coordinates);
   const totalDistanceKm = length(routeLine, { units: 'kilometers' });
   const eventsOnRoute = findEventsOnRoute(routeLine, events);
+  const poisOnRoute = pois.length > 0 ? findPoisOnRoute(coordinates, pois) : [];
   const cumulative = buildCumulativeKm(coordinates);
   const geometricKm = cumulative[cumulative.length - 1];
 
@@ -566,6 +744,7 @@ function evaluateRoute(
     distance: route.distance,
     cameras: camerasOnRoute,
     events: eventsOnRoute,
+    pois: poisOnRoute,
     metrics: {
       avgRating:
         ratedDistanceKm > 0 ? Math.round((weightedRating / ratedDistanceKm) * 100) / 100 : 0,
@@ -590,7 +769,13 @@ export async function buildRouteAlternatives(
   events: RoadEvent[] = [],
   signal?: AbortSignal,
 ): Promise<RouteAlternative[]> {
-  const rawRoutes = await fetchOsrmRoutes(origin, destination, signal);
+  const [rawRoutes, pois] = await Promise.all([
+    fetchOsrmRoutes(origin, destination, signal),
+    loadPois().catch((error: unknown) => {
+      console.error('Не вдалося завантажити /pois.geojson', error);
+      return [] as readonly PoiFeature[];
+    }),
+  ]);
 
   if (signal?.aborted) {
     throw new DOMException('Запит скасовано', 'AbortError');
@@ -600,7 +785,7 @@ export async function buildRouteAlternatives(
   const index = buildRoadIndex(preparedRoads);
 
   return rawRoutes.map((route, routeIndex) =>
-    evaluateRoute(route, index, `route-${routeIndex}`, cameras, events),
+    evaluateRoute(route, index, `route-${routeIndex}`, cameras, events, pois),
   );
 }
 
@@ -614,6 +799,7 @@ export function recalculateRouteMetrics(
   roads: RoadFeature[],
   cameras: CameraFeature[] = [],
   events: RoadEvent[] = [],
+  pois: readonly PoiFeature[] = getCachedPois(),
 ): RouteAlternative[] {
   if (routes.length === 0) return routes;
 
@@ -636,6 +822,7 @@ export function recalculateRouteMetrics(
       route.id,
       cameras,
       events,
+      pois,
     ),
   );
 }
