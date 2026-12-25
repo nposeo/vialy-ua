@@ -28,6 +28,14 @@ const DEFAULT_TYRE_NAME = 'Шиномонтаж / СТО';
 const MAX_NAME_LENGTH = 64;
 const MAX_OUTPUT_BYTES = 1.5 * 1024 * 1024;
 
+/** Географічні межі України: lon 22..40.5, lat 44..52.5. */
+const UKRAINE_BOUNDS = {
+  minLon: 22,
+  maxLon: 40.5,
+  minLat: 44,
+  maxLat: 52.5,
+};
+
 /** Канонічні назви брендів, щоб не дублювати кириличні/латинські варіанти OSM. */
 const BRAND_ALIASES = new Map([
   ['ukrnafta', 'Ukrnafta'],
@@ -116,6 +124,33 @@ function roundCoord(value) {
   return Number.isFinite(numeric) ? Math.round(numeric * 1e6) / 1e6 : null;
 }
 
+/**
+ * Нормалізує координати точки: виправляє переставлені lat/lon і відкидає
+ * точки, що все одно виходять за межі України.
+ */
+function sanitizeCoordinates(rawLon, rawLat) {
+  let lon = roundCoord(rawLon);
+  let lat = roundCoord(rawLat);
+  if (lon === null || lat === null) return null;
+
+  let swapped = false;
+  if (lon > 42 && lat < 41) {
+    [lon, lat] = [lat, lon];
+    swapped = true;
+  }
+
+  if (
+    lon < UKRAINE_BOUNDS.minLon ||
+    lon > UKRAINE_BOUNDS.maxLon ||
+    lat < UKRAINE_BOUNDS.minLat ||
+    lat > UKRAINE_BOUNDS.maxLat
+  ) {
+    return { outside: true, swapped };
+  }
+
+  return { lon, lat, swapped };
+}
+
 function main() {
   const inputPath = findInputPath();
   const startedAt = Date.now();
@@ -130,6 +165,8 @@ function main() {
   const seenIds = new Set();
   const byType = { fuel: 0, tyres: 0 };
   let skipped = 0;
+  let swapped = 0;
+  let outsideUkraine = 0;
 
   raw.features.forEach((feature, index) => {
     const props = feature?.properties ?? {};
@@ -149,12 +186,21 @@ function main() {
       return;
     }
 
-    const lon = roundCoord(geometry.coordinates[0]);
-    const lat = roundCoord(geometry.coordinates[1]);
-    if (lon === null || lat === null) {
+    const coords = sanitizeCoordinates(
+      geometry.coordinates[0],
+      geometry.coordinates[1],
+    );
+    if (!coords) {
       skipped += 1;
       return;
     }
+    if (coords.swapped) swapped += 1;
+    if (coords.outside) {
+      outsideUkraine += 1;
+      skipped += 1;
+      return;
+    }
+    const { lon, lat } = coords;
 
     const baseId = cleanText(String(props['@id'] ?? feature.id ?? '')) || `poi-${index}`;
     let id = baseId;
@@ -194,7 +240,9 @@ function main() {
 
   console.log(
     `Готово: ${features.length} об’єктів (АЗС: ${byType.fuel}, шиномонтаж/СТО: ${byType.tyres}), ` +
-      `пропущено: ${skipped}, ${(sizeBytes / 1024).toFixed(0)} КБ → ${OUTPUT_PATH} ` +
+      `пропущено: ${skipped} (поза Україною: ${outsideUkraine}), ` +
+      `виправлено переставлених координат: ${swapped}, ` +
+      `${(sizeBytes / 1024).toFixed(0)} КБ → ${OUTPUT_PATH} ` +
       `за ${((Date.now() - startedAt) / 1000).toFixed(1)} с`,
   );
 

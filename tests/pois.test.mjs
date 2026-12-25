@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 import {
   POI_TYPE_META,
+  POI_UKRAINE_BOUNDS,
   formatPoiKmShort,
   formatPoiMarkerLabel,
   isPoiType,
+  normalizePoiCoordinates,
 } from '../src/lib/pois.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +24,17 @@ test('isPoiType розпізнає лише fuel і tyres', () => {
   assert.equal(isPoiType('parking'), false);
   assert.equal(isPoiType(null), false);
   assert.equal(isPoiType(undefined), false);
+});
+
+test('normalizePoiCoordinates виправляє переставлені координати й відкидає точки поза Україною', () => {
+  assert.equal(POI_UKRAINE_BOUNDS.minLon, 22);
+  assert.equal(POI_UKRAINE_BOUNDS.maxLat, 52.5);
+  assert.deepEqual(normalizePoiCoordinates(30.5234, 50.4501), [30.5234, 50.4501]);
+  assert.deepEqual(normalizePoiCoordinates(50.4501, 30.5234), [30.5234, 50.4501]);
+  assert.equal(normalizePoiCoordinates(10, 50), null);
+  assert.equal(normalizePoiCoordinates(30, 60), null);
+  assert.equal(normalizePoiCoordinates(30.5, 43.9), null);
+  assert.equal(normalizePoiCoordinates(Number.NaN, 50), null);
 });
 
 test('formatPoiKmShort форматує метри й кілометри українською', () => {
@@ -144,6 +157,45 @@ test('process_pois.js стискає OSM-вигрузку до легкого Ge
       assert.equal(feature.geometry.type, 'Point');
       assert.equal(feature.geometry.coordinates.length, 2);
     }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('process_pois.js міняє місцями переставлені lat/lon і відкидає точки поза Україною', () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), 'vialy-pois-coords-'));
+  const inputPath = path.join(workDir, 'raw_pois.geojson');
+  const outputPath = path.join(workDir, 'pois.geojson');
+
+  const raw = {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        id: 'way/10',
+        properties: { '@id': 'way/10', amenity: 'fuel', brand: 'OKKO' },
+        // Переставлені координати: lat 50.4501 потрапив у lon.
+        geometry: { type: 'Point', coordinates: [50.4501, 30.5234] },
+      },
+      {
+        type: 'Feature',
+        id: 'way/11',
+        properties: { '@id': 'way/11', amenity: 'fuel', brand: 'WOG' },
+        // Поза межами України (Туреччина, lat < 44).
+        geometry: { type: 'Point', coordinates: [28.9784, 41.0082] },
+      },
+    ],
+  };
+
+  try {
+    writeFileSync(inputPath, JSON.stringify(raw), 'utf8');
+    execFileSync(process.execPath, [SCRIPT_PATH, inputPath, outputPath], {
+      encoding: 'utf8',
+    });
+    const result = JSON.parse(readFileSync(outputPath, 'utf8'));
+    assert.equal(result.features.length, 1);
+    assert.equal(result.features[0].id, 'way/10');
+    assert.deepEqual(result.features[0].geometry.coordinates, [30.5234, 50.4501]);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

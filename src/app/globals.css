@@ -715,55 +715,6 @@ main[data-drawer-open="true"] .vialy-add-event-button {
  * Етап 12: АЗС і шиномонтажі вздовж маршруту
  * ========================================================================== */
 
-.vialy-poi-marker {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 2px solid #ffffff;
-  border-radius: 9999px;
-  background: linear-gradient(135deg, #0ea5e9, #0369a1);
-  box-shadow:
-    0 0 0 3px rgba(14, 165, 233, 0.25),
-    0 8px 18px -6px rgba(15, 23, 42, 0.6);
-  cursor: pointer;
-  transition:
-    transform 0.15s ease,
-    box-shadow 0.15s ease;
-}
-
-.vialy-poi-marker--tyres {
-  background: linear-gradient(135deg, #64748b, #334155);
-  box-shadow:
-    0 0 0 3px rgba(100, 116, 139, 0.28),
-    0 8px 18px -6px rgba(15, 23, 42, 0.6);
-}
-
-.vialy-poi-marker:hover,
-.vialy-poi-marker:focus-visible {
-  transform: scale(1.14);
-  outline: none;
-  box-shadow:
-    0 0 0 4px rgba(14, 165, 233, 0.35),
-    0 10px 22px -6px rgba(15, 23, 42, 0.65);
-}
-
-.vialy-poi-marker--tyres:hover,
-.vialy-poi-marker--tyres:focus-visible {
-  box-shadow:
-    0 0 0 4px rgba(100, 116, 139, 0.35),
-    0 10px 22px -6px rgba(15, 23, 42, 0.65);
-}
-
-.vialy-poi-marker__emoji {
-  font-size: 15px;
-  line-height: 1;
-  pointer-events: none;
-}
-
 .vialy-poi-popup-wrap .maplibregl-popup-content {
   min-width: 196px;
   max-width: 268px;

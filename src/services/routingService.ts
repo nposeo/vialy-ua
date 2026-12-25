@@ -2,12 +2,17 @@ import {
   bbox,
   length,
   lineString,
-  nearestPointOnLine,
   point,
   pointToLineDistance,
+  simplify,
 } from '@turf/turf';
 import type { Feature, LineString, Point } from 'geojson';
-import { POI_BBOX_PAD_DEG, POI_ROUTE_RADIUS_KM, isPoiType } from '@/lib/pois';
+import {
+  POI_BBOX_PAD_DEG,
+  POI_ROUTE_RADIUS_KM,
+  isPoiType,
+  normalizePoiCoordinates,
+} from '@/lib/pois';
 import type { CameraFeature, RouteCamera } from '@/types/camera';
 import {
   ROAD_EVENT_ROUTE_RADIUS_KM,
@@ -36,9 +41,10 @@ const MAX_SAMPLES = 1500;
 const MATCH_TOLERANCE_KM = 0.04;
 /** Радіус, у межах якого камера вважається розташованою на маршруті, км (50 метрів). */
 const CAMERA_MATCH_RADIUS_KM = 0.05;
-/** Запас навколо bbox маршруту для попереднього відбору камер (градуси, ~90–130 м). */
-const CAMERA_BBOX_PAD_LAT_DEG = 0.0008;
-const CAMERA_BBOX_PAD_LON_DEG = 0.0012;
+/** Запас навколо bbox маршруту для попереднього відбору камер і POI (градуси, ~2 км). */
+const ROUTE_BBOX_PAD_DEG = 0.02;
+/** Допуск спрощення геометрії маршруту (градуси, ~100 м). */
+const ROUTE_SIMPLIFY_TOLERANCE_DEG = 0.001;
 
 /**
  * Розмір клітинки просторового індексу трас у градусах (~0.7–1.1 км).
@@ -95,7 +101,8 @@ function normalizePois(data: unknown): PoiFeature[] | null {
 
     const lon = Number(geometry.coordinates[0]);
     const lat = Number(geometry.coordinates[1]);
-    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
+    const normalizedCoords = normalizePoiCoordinates(lon, lat);
+    if (!normalizedCoords) return;
 
     const props = raw.properties;
     if (!isRecord(props) || !isPoiType(props.type)) return;
@@ -120,7 +127,7 @@ function normalizePois(data: unknown): PoiFeature[] | null {
       type: 'Feature',
       id: rawId,
       properties: { id: rawId, type: props.type, name },
-      geometry: { type: 'Point', coordinates: [lon, lat] },
+      geometry: { type: 'Point', coordinates: normalizedCoords },
     });
   });
 
@@ -163,9 +170,9 @@ export function getCachedPois(): readonly PoiFeature[] {
 /**
  * Знаходить АЗС і шиномонтажі в радіусі 250 м від лінії маршруту.
  *
- * Спочатку точки швидко відсіюються за bbox маршруту із запасом 0.05°,
- * потім точна відстань перевіряється через @turf/turf `pointToLineDistance`,
- * а кілометр від старту — через `nearestPointOnLine` (location у км).
+ * Точки швидко відсіюються за bbox маршруту із запасом 0.02°, потім просторовий
+ * індекс маршруту знаходить найближчий сегмент, а @turf/turf `pointToLineDistance`
+ * перевіряє точну відстань на короткому локальному фрагменті.
  * Результат відсортований за порядком слідування від старту.
  */
 export function findPoisOnRoute(
@@ -174,18 +181,23 @@ export function findPoisOnRoute(
 ): RoutePoi[] {
   if (coordinates.length < 2 || pois.length === 0) return [];
 
-  const routeLine = lineString(coordinates as LngLatTuple[]);
-  const [minLon, minLat, maxLon, maxLat] = bbox(routeLine) as [
-    number,
-    number,
-    number,
-    number,
-  ];
+  const routeCoordinates = coordinates as LngLatTuple[];
+  const cumulative = buildCumulativeKm(routeCoordinates);
+  const index = buildRouteGeometryIndex(routeCoordinates, cumulative);
+  return findPoisOnRouteIndexed(index, pois);
+}
+
+function findPoisOnRouteIndexed(
+  index: RouteGeometryIndex,
+  pois: readonly PoiFeature[],
+): RoutePoi[] {
+  if (index.coordinates.length < 2 || pois.length === 0) return [];
+
+  const [minLon, minLat, maxLon, maxLat] = index.bounds;
   const minLonPad = minLon - POI_BBOX_PAD_DEG;
   const maxLonPad = maxLon + POI_BBOX_PAD_DEG;
   const minLatPad = minLat - POI_BBOX_PAD_DEG;
   const maxLatPad = maxLat + POI_BBOX_PAD_DEG;
-
   const matches: RoutePoi[] = [];
 
   for (const poi of pois) {
@@ -199,17 +211,22 @@ export function findPoisOnRoute(
       continue;
     }
 
-    const poiPoint = point([lon, lat]);
-    const distanceKm = pointToLineDistance(poiPoint, routeLine, {
-      units: 'kilometers',
-    });
+    const nearest = findNearestRouteSegment(index, lon, lat);
+    if (!nearest) continue;
+
+    const distanceKm = pointToRouteFragmentDistanceKm(
+      index,
+      nearest.segmentIndex,
+      lon,
+      lat,
+    );
     if (distanceKm > POI_ROUTE_RADIUS_KM) continue;
 
-    const snapped = nearestPointOnLine(routeLine, poiPoint, {
-      units: 'kilometers',
-    });
-    const locationKm = Number(snapped.properties?.location);
-    if (!Number.isFinite(locationKm) || locationKm < 0) continue;
+    const segmentKm =
+      index.cumulative[nearest.segmentIndex + 1] -
+      index.cumulative[nearest.segmentIndex];
+    const locationKm =
+      index.cumulative[nearest.segmentIndex] + segmentKm * nearest.t;
 
     matches.push({
       id: poi.properties.id,
@@ -312,7 +329,32 @@ export async function fetchOsrmRoutes(
     throw new Error('Маршрут між цими точками не знайдено');
   }
 
-  return validRoutes;
+  // OSRM з overview=full віддає тисячі точок на довгому маршруті. Спрощуємо
+  // геометрію одразу після отримання, щоб аналіз і рендер карти не гальмували.
+  return validRoutes.map((route) => ({
+    ...route,
+    geometry: {
+      ...route.geometry,
+      coordinates: simplifyRouteCoordinates(route.geometry.coordinates),
+    },
+  }));
+}
+
+function simplifyRouteCoordinates(coordinates: readonly LngLatTuple[]): LngLatTuple[] {
+  if (coordinates.length <= 2) return coordinates as LngLatTuple[];
+
+  try {
+    const simplified = simplify(lineString(coordinates as LngLatTuple[]), {
+      tolerance: ROUTE_SIMPLIFY_TOLERANCE_DEG,
+      highQuality: false,
+    });
+    const simplifiedCoordinates = simplified.geometry.coordinates as LngLatTuple[];
+    if (simplifiedCoordinates.length >= 2) return simplifiedCoordinates;
+  } catch {
+    // Якщо спрощення не вдалося, використовуємо оригінальну геометрію.
+  }
+
+  return coordinates as LngLatTuple[];
 }
 
 function prepareRoads(roads: RoadFeature[]): PreparedRoad[] {
@@ -514,11 +556,12 @@ function interpolatePoint(
 interface RouteGeometryIndex {
   coordinates: LngLatTuple[];
   cumulative: number[];
+  bounds: [number, number, number, number];
   /** Клітинки просторової сітки → індекси сегментів маршруту, що їх перетинають. */
   cells: Map<string, number[]>;
 }
 
-/** Розкладає сегменти маршруту в сітку клітинок, щоб шукати камери за O(1). */
+/** Розкладає сегменти маршруту в сітку клітинок, щоб шукати об’єкти за O(1). */
 function buildRouteGeometryIndex(
   coordinates: LngLatTuple[],
   cumulative: number[],
@@ -543,14 +586,79 @@ function buildRouteGeometryIndex(
     }
   }
 
-  return { coordinates, cumulative, cells };
+  const bounds = bbox(lineString(coordinates)) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+
+  return { coordinates, cumulative, bounds, cells };
+}
+
+/** Знаходить найближчий сегмент маршруту до точки через 3×3 клітинки сітки. */
+function findNearestRouteSegment(
+  index: RouteGeometryIndex,
+  lon: number,
+  lat: number,
+): { segmentIndex: number; t: number } | null {
+  const { coordinates, cells } = index;
+  const lastSegment = coordinates.length - 2;
+  if (lastSegment < 0) return null;
+
+  const cellX = Math.floor(lon / GRID_CELL_DEG);
+  const cellY = Math.floor(lat / GRID_CELL_DEG);
+  let bestSegment = -1;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  let bestT = 0;
+
+  // 250 м і 50 м значно менше за розмір клітинки (~1 км), тому 3×3 достатньо.
+  for (let ix = cellX - 1; ix <= cellX + 1; ix += 1) {
+    for (let iy = cellY - 1; iy <= cellY + 1; iy += 1) {
+      const bucket = cells.get(`${ix}:${iy}`);
+      if (!bucket) continue;
+
+      for (const segmentIndex of bucket) {
+        if (segmentIndex < 0 || segmentIndex > lastSegment) continue;
+        const a = coordinates[segmentIndex];
+        const b = coordinates[segmentIndex + 1];
+        const projection = planarProjectionToSegment(lon, lat, a, b);
+        if (projection.distSq < bestDistSq) {
+          bestDistSq = projection.distSq;
+          bestSegment = segmentIndex;
+          bestT = projection.t;
+        }
+      }
+    }
+  }
+
+  return bestSegment >= 0 ? { segmentIndex: bestSegment, t: bestT } : null;
+}
+
+/** Точна відстань Turf від точки до локального фрагмента маршруту (км). */
+function pointToRouteFragmentDistanceKm(
+  index: RouteGeometryIndex,
+  segmentIndex: number,
+  lon: number,
+  lat: number,
+): number {
+  const coordinates = index.coordinates;
+  const from = Math.max(0, segmentIndex - 1);
+  const to = Math.min(coordinates.length - 1, segmentIndex + 2);
+  const fragment = lineString(coordinates.slice(from, to + 1));
+  const pointFeature: Feature<Point> = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Point', coordinates: [lon, lat] },
+  };
+  return pointToLineDistance(pointFeature, fragment, { units: 'kilometers' });
 }
 
 /**
  * Знаходить камери автофіксації в радіусі 50 м від лінії маршруту.
  *
  * Щоб не гальмувати смартфон на довгих маршрутах:
- *  1) камери спершу відсіюються за bbox маршруту (з невеликим запасом);
+ *  1) камери спершу відсіюються за bbox маршруту із запасом 0.02°;
  *  2) для кожної камери-кандидата переглядаються лише сегменти з 3×3 сусідніх
  *     клітинок просторової сітки маршруту;
  *  3) точна відстань перевіряється через @turf/turf `pointToLineDistance`
@@ -560,72 +668,40 @@ function buildRouteGeometryIndex(
  */
 function findCamerasOnRoute(
   index: RouteGeometryIndex,
-  routeBounds: [number, number, number, number],
   cameras: CameraFeature[],
 ): RouteCamera[] {
   if (cameras.length === 0 || index.coordinates.length < 2) return [];
 
-  const [minLon, minLat, maxLon, maxLat] = routeBounds;
-  const { coordinates, cumulative, cells } = index;
-  const lastSegment = coordinates.length - 2;
+  const [minLon, minLat, maxLon, maxLat] = index.bounds;
+  const { cumulative } = index;
   const matches: RouteCamera[] = [];
 
   for (const camera of cameras) {
     const [lon, lat] = camera.geometry.coordinates;
 
     if (
-      lon < minLon - CAMERA_BBOX_PAD_LON_DEG ||
-      lon > maxLon + CAMERA_BBOX_PAD_LON_DEG ||
-      lat < minLat - CAMERA_BBOX_PAD_LAT_DEG ||
-      lat > maxLat + CAMERA_BBOX_PAD_LAT_DEG
+      lon < minLon - ROUTE_BBOX_PAD_DEG ||
+      lon > maxLon + ROUTE_BBOX_PAD_DEG ||
+      lat < minLat - ROUTE_BBOX_PAD_DEG ||
+      lat > maxLat + ROUTE_BBOX_PAD_DEG
     ) {
       continue;
     }
 
-    const cellX = Math.floor(lon / GRID_CELL_DEG);
-    const cellY = Math.floor(lat / GRID_CELL_DEG);
-    let bestSegment = -1;
-    let bestDistSq = Number.POSITIVE_INFINITY;
-    let bestT = 0;
+    const nearest = findNearestRouteSegment(index, lon, lat);
+    if (!nearest) continue;
 
-    // 50 м значно менше за розмір клітинки (~1 км), тому 3×3 клітинок достатньо.
-    for (let ix = cellX - 1; ix <= cellX + 1; ix += 1) {
-      for (let iy = cellY - 1; iy <= cellY + 1; iy += 1) {
-        const bucket = cells.get(`${ix}:${iy}`);
-        if (!bucket) continue;
-
-        for (const segmentIndex of bucket) {
-          if (segmentIndex < 0 || segmentIndex > lastSegment) continue;
-          const a = coordinates[segmentIndex];
-          const b = coordinates[segmentIndex + 1];
-          const projection = planarProjectionToSegment(lon, lat, a, b);
-          if (projection.distSq < bestDistSq) {
-            bestDistSq = projection.distSq;
-            bestSegment = segmentIndex;
-            bestT = projection.t;
-          }
-        }
-      }
-    }
-
-    if (bestSegment < 0) continue;
-
-    // Точна перевірка Turf на локальному фрагменті (3 сегменти навколо найближчого).
-    const from = Math.max(0, bestSegment - 1);
-    const to = Math.min(coordinates.length - 1, bestSegment + 2);
-    const fragment = lineString(coordinates.slice(from, to + 1));
-    const cameraPoint: Feature<Point> = {
-      type: 'Feature',
-      properties: {},
-      geometry: { type: 'Point', coordinates: [lon, lat] },
-    };
-    const exactDistanceKm = pointToLineDistance(cameraPoint, fragment, {
-      units: 'kilometers',
-    });
+    const exactDistanceKm = pointToRouteFragmentDistanceKm(
+      index,
+      nearest.segmentIndex,
+      lon,
+      lat,
+    );
     if (exactDistanceKm > CAMERA_MATCH_RADIUS_KM) continue;
 
-    const segmentKm = cumulative[bestSegment + 1] - cumulative[bestSegment];
-    const km = cumulative[bestSegment] + segmentKm * bestT;
+    const segmentKm =
+      cumulative[nearest.segmentIndex + 1] - cumulative[nearest.segmentIndex];
+    const km = cumulative[nearest.segmentIndex] + segmentKm * nearest.t;
     const { id, address, speedLimit, direction } = camera.properties;
 
     matches.push({
@@ -686,19 +762,14 @@ function evaluateRoute(
   const coordinates = route.geometry.coordinates;
   const routeLine = lineString(coordinates);
   const totalDistanceKm = length(routeLine, { units: 'kilometers' });
-  const eventsOnRoute = findEventsOnRoute(routeLine, events);
-  const poisOnRoute = pois.length > 0 ? findPoisOnRoute(coordinates, pois) : [];
   const cumulative = buildCumulativeKm(coordinates);
   const geometricKm = cumulative[cumulative.length - 1];
-
+  const routeGeometryIndex = buildRouteGeometryIndex(coordinates, cumulative);
+  const eventsOnRoute = findEventsOnRoute(routeLine, events);
+  const poisOnRoute =
+    pois.length > 0 ? findPoisOnRouteIndexed(routeGeometryIndex, pois) : [];
   const camerasOnRoute =
-    cameras.length > 0
-      ? findCamerasOnRoute(
-          buildRouteGeometryIndex(coordinates, cumulative),
-          bbox(routeLine) as [number, number, number, number],
-          cameras,
-        )
-      : [];
+    cameras.length > 0 ? findCamerasOnRoute(routeGeometryIndex, cameras) : [];
 
   const sampleCount = Math.max(1, Math.min(MAX_SAMPLES, Math.ceil(totalDistanceKm / MIN_SLICE_KM)));
   const sliceKm = totalDistanceKm / sampleCount;

@@ -68,6 +68,7 @@ const ROADS_SOURCE = 'roads';
 const ROUTES_SOURCE = 'routes';
 const CAMERAS_SOURCE = 'cameras';
 const ROUTE_CAMERAS_SOURCE = 'route-cameras';
+const ROUTE_POIS_SOURCE = 'route-pois';
 
 const ROADS_GLOW_LAYER = 'roads-selected-glow';
 const ROADS_LINE_LAYERS = {
@@ -87,6 +88,11 @@ const CAMERAS_CLUSTER_COUNT_LAYER = 'cameras-cluster-count';
 const CAMERAS_POINTS_LAYER = 'cameras-points';
 const ROUTE_CAMERAS_HALO_LAYER = 'route-cameras-halo';
 const ROUTE_CAMERAS_LAYER = 'route-cameras';
+const ROUTE_POIS_HALO_LAYER = 'route-pois-halo';
+const ROUTE_POIS_LAYER = 'route-pois';
+
+/** Шари POI на активному маршруті. */
+const ROUTE_POI_LAYERS = [ROUTE_POIS_HALO_LAYER, ROUTE_POIS_LAYER] as const;
 
 /** Зуми появи категорій доріг: M/H — завжди, P — з 7.5, T — з 9.5. */
 const ZOOM_P_MIN = 7.5;
@@ -119,6 +125,8 @@ const CAMERA_LAYERS = [
 
 const CAMERA_ICON_ID = 'vialy-camera';
 const CAMERA_ICON_ACTIVE_ID = 'vialy-camera-active';
+const POI_FUEL_ICON_ID = 'vialy-poi-fuel';
+const POI_TYRES_ICON_ID = 'vialy-poi-tyres';
 
 const NO_SELECTION = '__none__';
 const DEFAULT_MAP_STYLE = 'https://demotiles.maplibre.org/style.json';
@@ -200,6 +208,47 @@ function createCameraIcon(active: boolean): ImageData | null {
   ctx.arc(cx, cy + 2, 2, 0, Math.PI * 2);
   ctx.fillStyle = '#ffffff';
   ctx.fill();
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
+/**
+ * Малює іконку POI на offscreen-полотні (64×64, pixelRatio 2 → 32 px):
+ * синє коло для АЗС, сіре — для шиномонтажу/СТО, всередині емодзі типу.
+ */
+function createPoiIcon(type: 'fuel' | 'tyres'): ImageData | null {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cx = 32;
+  const cy = 32;
+  const radius = 27;
+  const fill = type === 'fuel' ? '#0ea5e9' : '#64748b';
+  const stroke = type === 'fuel' ? '#0369a1' : '#334155';
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius - 1, 0, Math.PI * 2);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = stroke;
+  ctx.stroke();
+
+  ctx.font =
+    '30px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(POI_TYPE_META[type].icon, cx, cy + 2);
 
   return ctx.getImageData(0, 0, size, size);
 }
@@ -346,6 +395,14 @@ function addBaseLayers(map: MapLibreMap): void {
   if (activeCameraIcon && !map.hasImage(CAMERA_ICON_ACTIVE_ID)) {
     map.addImage(CAMERA_ICON_ACTIVE_ID, activeCameraIcon, { pixelRatio: 2 });
   }
+  const fuelPoiIcon = createPoiIcon('fuel');
+  if (fuelPoiIcon && !map.hasImage(POI_FUEL_ICON_ID)) {
+    map.addImage(POI_FUEL_ICON_ID, fuelPoiIcon, { pixelRatio: 2 });
+  }
+  const tyresPoiIcon = createPoiIcon('tyres');
+  if (tyresPoiIcon && !map.hasImage(POI_TYRES_ICON_ID)) {
+    map.addImage(POI_TYRES_ICON_ID, tyresPoiIcon, { pixelRatio: 2 });
+  }
 
   map.addSource(ROADS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ROUTES_SOURCE, { type: 'geojson', data: EMPTY_DATA });
@@ -357,6 +414,7 @@ function addBaseLayers(map: MapLibreMap): void {
     clusterRadius: 48,
   });
   map.addSource(ROUTE_CAMERAS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(ROUTE_POIS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
 
   const roadLayers: LayerSpecification[] = [
     {
@@ -513,6 +571,48 @@ function addBaseLayers(map: MapLibreMap): void {
         'icon-ignore-placement': true,
       },
     },
+    {
+      id: ROUTE_POIS_HALO_LAYER,
+      type: 'circle',
+      source: ROUTE_POIS_SOURCE,
+      paint: {
+        'circle-radius': 18,
+        'circle-color': [
+          'match',
+          ['get', 'type'],
+          'tyres',
+          '#64748b',
+          '#0ea5e9',
+        ] as unknown as ExpressionSpecification,
+        'circle-opacity': 0.22,
+        'circle-stroke-width': 2,
+        'circle-stroke-color': [
+          'match',
+          ['get', 'type'],
+          'tyres',
+          '#64748b',
+          '#0ea5e9',
+        ] as unknown as ExpressionSpecification,
+        'circle-stroke-opacity': 0.5,
+      },
+    },
+    {
+      id: ROUTE_POIS_LAYER,
+      type: 'symbol',
+      source: ROUTE_POIS_SOURCE,
+      layout: {
+        'icon-image': [
+          'match',
+          ['get', 'type'],
+          'tyres',
+          POI_TYRES_ICON_ID,
+          POI_FUEL_ICON_ID,
+        ] as unknown as ExpressionSpecification,
+        'icon-size': 0.9,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    },
   ];
 
   for (const layer of layers) {
@@ -557,6 +657,38 @@ function applyRoutesData(
   void getGeoJsonSource(map, ROUTES_SOURCE)?.setData(
     buildRoutesData(routes, selectedRouteId),
   );
+}
+
+/** Оновлює нативне GeoJSON-джерело POI лише для активного (обраного) маршруту. */
+function applyRoutePoisData(
+  map: MapLibreMap,
+  routes: RouteAlternative[],
+  selectedRouteId: string | null,
+): void {
+  const source = getGeoJsonSource(map, ROUTE_POIS_SOURCE);
+  if (!source) return;
+
+  const route = routes.find((item) => item.id === selectedRouteId);
+  const pois = route?.pois ?? [];
+  const features = pois.map((poi) => ({
+    type: 'Feature',
+    id: poi.id,
+    properties: {
+      id: poi.id,
+      type: poi.type,
+      name: poi.name,
+      km: poi.km,
+    },
+    geometry: {
+      type: 'Point',
+      coordinates: [poi.lon, poi.lat],
+    },
+  }));
+
+  void source.setData({
+    type: 'FeatureCollection',
+    features,
+  } as unknown as SourceData);
 }
 
 function applyRoadSelection(map: MapLibreMap, selectedRoadId: string | null): void {
@@ -698,25 +830,6 @@ function createEventMarkerElement(event: RoadEvent): HTMLButtonElement {
   emoji.className = 'vialy-event-marker__emoji';
   emoji.setAttribute('aria-hidden', 'true');
   emoji.textContent = meta.emoji;
-  element.appendChild(emoji);
-
-  return element;
-}
-
-/** Маркер POI на активному маршруті: кругла кнопка з іконкою типу (⛽ / 🛞). */
-function createPoiMarkerElement(poi: RoutePoi): HTMLButtonElement {
-  const meta = POI_TYPE_META[poi.type];
-  const label = formatPoiMarkerLabel(poi);
-  const element = document.createElement('button');
-  element.type = 'button';
-  element.className = `vialy-poi-marker vialy-poi-marker--${poi.type}`;
-  element.title = label;
-  element.setAttribute('aria-label', label);
-
-  const emoji = document.createElement('span');
-  emoji.className = 'vialy-poi-marker__emoji';
-  emoji.setAttribute('aria-hidden', 'true');
-  emoji.textContent = meta.icon;
   element.appendChild(emoji);
 
   return element;
@@ -992,7 +1105,6 @@ export default function MapCanvas({
     destination: null,
   });
   const eventMarkersRef = useRef<Map<number, Marker>>(new Map());
-  const poiMarkersRef = useRef<Map<string, { marker: Marker; key: string }>>(new Map());
 
   /** Актуальні пропси для обробників картки, які створюються один раз. */
   const latestRef = useRef({
@@ -1211,57 +1323,6 @@ export default function MapCanvas({
     }
   }, [closeCameraPopup, openEventPopup]);
 
-  /** Синхронізує маркери АЗС і шиномонтажів лише для точок активного маршруту. */
-  const syncPoiMarkers = useCallback(() => {
-    const map = mapRef.current;
-    const maplibre = maplibreRef.current;
-    if (!map || !maplibre) return;
-
-    const current = latestRef.current;
-    const route = current.routes.find((item) => item.id === current.selectedRouteId);
-    const pois = route?.pois ?? [];
-    const markers = poiMarkersRef.current;
-    const activeIds = new Set(pois.map((poi) => poi.id));
-
-    for (const [poiId, entry] of Array.from(markers.entries())) {
-      if (!activeIds.has(poiId)) {
-        entry.marker.remove();
-        markers.delete(poiId);
-        if (poiPopupRef.current?.poiId === poiId) closeCameraPopup();
-      }
-    }
-
-    for (const poi of pois) {
-      const key = `${poi.type}|${poi.name}|${poi.km}`;
-      const existing = markers.get(poi.id);
-      if (existing) {
-        if (existing.key !== key) {
-          const element = existing.marker.getElement() as HTMLButtonElement;
-          const label = formatPoiMarkerLabel(poi);
-          element.title = label;
-          element.setAttribute('aria-label', label);
-          existing.key = key;
-        }
-        continue;
-      }
-
-      const element = createPoiMarkerElement(poi);
-      element.addEventListener('click', (clickEvent) => {
-        clickEvent.preventDefault();
-        clickEvent.stopPropagation();
-        const latest = latestRef.current;
-        const latestRoute = latest.routes.find((item) => item.id === latest.selectedRouteId);
-        const latestPoi = latestRoute?.pois.find((item) => item.id === poi.id);
-        if (latestPoi) openPoiPopup(latestPoi);
-      });
-
-      const marker = new maplibre.Marker({ element, anchor: 'center' })
-        .setLngLat([poi.lon, poi.lat])
-        .addTo(map);
-      markers.set(poi.id, { marker, key });
-    }
-  }, [closeCameraPopup, openPoiPopup]);
-
   const syncMarkers = useCallback(() => {
     const map = mapRef.current;
     const maplibre = maplibreRef.current;
@@ -1416,13 +1477,13 @@ export default function MapCanvas({
         const current = latestRef.current;
         applyRoadsData(map, current.roads);
         applyRoutesData(map, current.routes, current.selectedRouteId);
+        applyRoutePoisData(map, current.routes, current.selectedRouteId);
         applyRoadSelection(map, current.selectedRoadId);
         applyCamerasData(map, current.cameras);
         applyHighlightedCameras(map, current.cameras, current.highlightedCameraIds);
         applyCameraVisibility(map, current.showCameras);
         syncMarkers();
         syncEventMarkers();
-        syncPoiMarkers();
         notifyMapCenter();
 
         const selectedRoute = current.routes.find(
@@ -1453,6 +1514,13 @@ export default function MapCanvas({
       // запис у стані застосунку та відкриваємо картку ділянки.
       for (const layerId of ROAD_CLICK_LAYER_IDS) {
         map.on('click', layerId, (event) => {
+          const poiLayers = ROUTE_POI_LAYERS.filter((id) => map.getLayer(id));
+          if (
+            poiLayers.length > 0 &&
+            map.queryRenderedFeatures(event.point, { layers: poiLayers }).length > 0
+          ) {
+            return;
+          }
           const cameraLayers = CAMERA_LAYERS.filter((id) => map.getLayer(id));
           if (
             latestRef.current.showCameras &&
@@ -1537,6 +1605,17 @@ export default function MapCanvas({
         showCameraPopup(event.features?.[0], [event.lngLat.lng, event.lngLat.lat]);
       });
 
+      // Клік по нативному маркеру POI відкриває попап із назвою та кілометром.
+      map.on('click', ROUTE_POIS_LAYER, (event) => {
+        const feature = event.features?.[0];
+        const featureId = feature?.properties?.id ?? feature?.id;
+        if (featureId === undefined || featureId === null) return;
+        const current = latestRef.current;
+        const route = current.routes.find((item) => item.id === current.selectedRouteId);
+        const poi = route?.pois.find((item) => item.id === String(featureId));
+        if (poi) openPoiPopup(poi);
+      });
+
       // Клік по порожньому місцю карти закриває картку ділянки.
       map.on('click', (event) => {
         if (!layersReadyRef.current) return;
@@ -1544,6 +1623,13 @@ export default function MapCanvas({
           layers: [...ROAD_CLICK_LAYER_IDS],
         });
         if (roadHits.length > 0) return;
+        const poiLayers = ROUTE_POI_LAYERS.filter((id) => map.getLayer(id));
+        if (
+          poiLayers.length > 0 &&
+          map.queryRenderedFeatures(event.point, { layers: poiLayers }).length > 0
+        ) {
+          return;
+        }
 
         const cameraLayers = CAMERA_LAYERS.filter((layerId) => map.getLayer(layerId));
         if (
@@ -1561,6 +1647,7 @@ export default function MapCanvas({
         CAMERAS_CLUSTER_LAYER,
         CAMERAS_POINTS_LAYER,
         ROUTE_CAMERAS_LAYER,
+        ...ROUTE_POI_LAYERS,
       ]) {
         map.on('mouseenter', layerId, () => {
           map.getCanvas().style.cursor = 'pointer';
@@ -1597,12 +1684,6 @@ export default function MapCanvas({
       for (const marker of eventMarkers.values()) marker.remove();
       eventMarkers.clear();
 
-      // poiMarkersRef — стабільна Map для маркерів POI (не вузол React).
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      const poiMarkers = poiMarkersRef.current;
-      for (const entry of poiMarkers.values()) entry.marker.remove();
-      poiMarkers.clear();
-
       mapRef.current?.remove();
       mapRef.current = null;
       maplibreRef.current = null;
@@ -1610,7 +1691,7 @@ export default function MapCanvas({
         delete (window as Window & { __vialyMap?: MapLibreMap }).__vialyMap;
       }
     };
-  }, [syncMarkers, syncEventMarkers, syncPoiMarkers, closeCameraPopup]);
+  }, [syncMarkers, syncEventMarkers, closeCameraPopup, openPoiPopup]);
 
   // Оновлення даних доріг (наприклад, після нового відгуку) — колір перераховує вираз шару.
   useEffect(() => {
@@ -1619,12 +1700,22 @@ export default function MapCanvas({
     applyRoadsData(map, roads);
   }, [roads]);
 
-  // Оновлення маршрутів та підсвічування обраного.
+  // Оновлення маршрутів і нативного шару POI для обраного маршруту.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !layersReadyRef.current) return;
     applyRoutesData(map, routes, selectedRouteId);
-  }, [routes, selectedRouteId]);
+    applyRoutePoisData(map, routes, selectedRouteId);
+
+    const activeRoute = routes.find((route) => route.id === selectedRouteId);
+    const activePois = activeRoute?.pois ?? [];
+    if (
+      poiPopupRef.current &&
+      !activePois.some((poi) => poi.id === poiPopupRef.current?.poiId)
+    ) {
+      closeCameraPopup();
+    }
+  }, [routes, selectedRouteId, closeCameraPopup]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1663,11 +1754,6 @@ export default function MapCanvas({
   useEffect(() => {
     syncEventMarkers();
   }, [roadEvents, syncEventMarkers]);
-
-  // Маркери АЗС і шиномонтажів: лише для точок активного (обраного) маршруту.
-  useEffect(() => {
-    syncPoiMarkers();
-  }, [routes, selectedRouteId, syncPoiMarkers]);
 
   // Центрування на POI з панелі маршруту («Показати на карті»).
   useEffect(() => {
