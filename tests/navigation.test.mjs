@@ -6,19 +6,26 @@ import {
   NAV_COURSE_PITCH,
   NAV_COURSE_ZOOM,
   NAV_SNAP_RADIUS_METERS,
+  ROUTE_PASSED_COLOR,
+  ROUTE_PASSED_OPACITY,
   acquireScreenWakeLock,
   buildCameraAlertMessage,
   buildEventAlertMessage,
+  buildRoadQualityIndex,
+  buildRouteQualitySegments,
   collectPendingNavigationAlerts,
   collectRouteHazards,
   computeRouteProgress,
   formatNavRemaining,
   getDriverDisplayPosition,
+  getRouteQualityColor,
+  getRouteQualityTier,
   interpolateHeading,
   normalizeHeading,
   playNavigationBeep,
   resolveDriverHeading,
   shortestHeadingDelta,
+  splitRouteSegmentsAtProgress,
 } from '../src/services/navigationService.ts';
 
 // Пряма ділянка ~14 км на схід уздовж 50° пн. ш. (30.0 → 30.2).
@@ -185,4 +192,142 @@ test('navigationService: formatNavRemaining форматує відстань і
 test('navigationService: браузерні хелпери безпечні в Node (без navigator/audio)', async () => {
   assert.equal(await acquireScreenWakeLock(), null);
   assert.doesNotThrow(() => playNavigationBeep('event'));
+});
+
+// Етап 14: маршрут ~21,4 км на схід (30.0 → 30.3) з трьома оціненими трасами.
+const QUALITY_ROUTE = {
+  geometry: {
+    type: 'LineString',
+    coordinates: [
+      [30.0, 50.0],
+      [30.1, 50.0],
+      [30.2, 50.0],
+      [30.3, 50.0],
+    ],
+  },
+};
+const QUALITY_ROADS = [
+  {
+    type: 'Feature',
+    id: 'good-road',
+    properties: { id: 'good-road', rating: 4.5 },
+    geometry: { type: 'LineString', coordinates: [[30.0, 50.0], [30.1, 50.0]] },
+  },
+  {
+    type: 'Feature',
+    id: 'fair-road',
+    properties: { id: 'fair-road', rating: 3.2 },
+    geometry: { type: 'LineString', coordinates: [[30.1, 50.0], [30.2, 50.0]] },
+  },
+  {
+    type: 'Feature',
+    id: 'poor-road',
+    properties: { id: 'poor-road', rating: 2.0 },
+    geometry: { type: 'LineString', coordinates: [[30.2, 50.0], [30.3, 50.0]] },
+  },
+];
+
+test('navigationService: кольори й категорії якості покриття за рейтингом (етап 14)', () => {
+  assert.equal(getRouteQualityTier(4.0), 'good');
+  assert.equal(getRouteQualityTier(5), 'good');
+  assert.equal(getRouteQualityTier(3.9), 'fair');
+  assert.equal(getRouteQualityTier(2.5), 'fair');
+  assert.equal(getRouteQualityTier(2.49), 'poor');
+  assert.equal(getRouteQualityTier(null), 'unknown');
+  assert.equal(getRouteQualityTier(Number.NaN), 'unknown');
+  assert.equal(getRouteQualityColor(4.2), '#22c55e');
+  assert.equal(getRouteQualityColor(3.1), '#eab308');
+  assert.equal(getRouteQualityColor(2.1), '#ef4444');
+  assert.equal(getRouteQualityColor(null), '#2563eb');
+  assert.equal(ROUTE_PASSED_COLOR, '#94a3b8');
+  assert.equal(ROUTE_PASSED_OPACITY, 0.45);
+});
+
+test('navigationService: buildRouteQualitySegments фарбує маршрут за рейтингом трас під ним', () => {
+  assert.deepEqual(buildRouteQualitySegments({ geometry: { type: 'LineString', coordinates: [] } }, QUALITY_ROADS), []);
+
+  const index = buildRoadQualityIndex(QUALITY_ROADS);
+  const segments = buildRouteQualitySegments(QUALITY_ROUTE, QUALITY_ROADS, index);
+  assert.equal(segments.length, 3, `має бути 3 сегменти, отримано ${segments.length}`);
+  assert.deepEqual(
+    segments.map((segment) => segment.tier),
+    ['good', 'fair', 'poor'],
+  );
+  assert.deepEqual(
+    segments.map((segment) => segment.color),
+    ['#22c55e', '#eab308', '#ef4444'],
+  );
+
+  const totalKm = segments[segments.length - 1].endKm;
+  assert.ok(Math.abs(totalKm - 21.4) < 0.5, `totalKm=${totalKm}`);
+  assert.ok(Math.abs(segments[0].startKm - 0) < 1e-9);
+  for (let i = 1; i < segments.length; i += 1) {
+    assert.ok(Math.abs(segments[i].startKm - segments[i - 1].endKm) < 1e-9);
+    assert.ok(Math.abs(segments[i].startKm - (totalKm * i) / 3) < 0.35);
+  }
+  for (const segment of segments) {
+    assert.equal(segment.geometry.type, 'LineString');
+    assert.ok(segment.geometry.coordinates.length >= 2);
+    assert.ok(typeof segment.rating === 'number' && segment.rating > 0);
+  }
+  assert.ok(Math.abs(segments[0].rating - 4.5) < 0.01);
+  assert.ok(Math.abs(segments[1].rating - 3.2) < 0.01);
+  assert.ok(Math.abs(segments[2].rating - 2.0) < 0.01);
+
+  // Без даних про траси маршрут лишається нейтрально-синім одним сегментом.
+  const unknown = buildRouteQualitySegments(QUALITY_ROUTE, []);
+  assert.equal(unknown.length, 1);
+  assert.equal(unknown[0].tier, 'unknown');
+  assert.equal(unknown[0].color, '#2563eb');
+  assert.equal(unknown[0].rating, null);
+});
+
+test('navigationService: splitRouteSegmentsAtProgress «стирає» пройдену частину маршруту', () => {
+  const segments = buildRouteQualitySegments(QUALITY_ROUTE, QUALITY_ROADS);
+  const totalKm = segments[segments.length - 1].endKm;
+  const progressKm = totalKm / 3 + 2; // у жовтому сегменті
+
+  const before = splitRouteSegmentsAtProgress(QUALITY_ROUTE, segments, null);
+  assert.equal(before.features.length, 3);
+  assert.ok(before.features.every((feature) => feature.properties.passed === false));
+  assert.ok(before.features.every((feature) => feature.properties.opacity === 1));
+  assert.deepEqual(
+    before.features.map((feature) => feature.properties.color),
+    ['#22c55e', '#eab308', '#ef4444'],
+  );
+
+  const split = splitRouteSegmentsAtProgress(QUALITY_ROUTE, segments, progressKm);
+  const passed = split.features.filter((feature) => feature.properties.passed);
+  const ahead = split.features.filter((feature) => !feature.properties.passed);
+  assert.equal(passed.length, 2, 'пройдено: зелений сегмент + частина жовтого');
+  assert.equal(ahead.length, 2, 'попереду: частина жовтого + червоний');
+  for (const feature of passed) {
+    assert.equal(feature.properties.color, ROUTE_PASSED_COLOR);
+    assert.equal(feature.properties.opacity, ROUTE_PASSED_OPACITY);
+    assert.equal(feature.properties.tier, 'passed');
+    assert.ok(feature.geometry.coordinates.length >= 2);
+  }
+  assert.deepEqual(
+    ahead.map((feature) => feature.properties.color),
+    ['#eab308', '#ef4444'],
+  );
+  assert.ok(ahead.every((feature) => feature.properties.opacity === 1));
+
+  // Межа між пройденою та майбутньою частинами проходить через точку на ~9,16 км.
+  const expectedLon = 30 + 0.3 * ((totalKm / 3 + 2) / totalKm);
+  const lastPassed = passed[passed.length - 1].geometry.coordinates;
+  const firstAhead = ahead[0].geometry.coordinates;
+  const passedEnd = lastPassed[lastPassed.length - 1];
+  const aheadStart = firstAhead[0];
+  assert.ok(Math.abs(passedEnd[0] - expectedLon) < 0.01, `passedEnd=${passedEnd[0]}`);
+  assert.ok(Math.abs(aheadStart[0] - expectedLon) < 0.01, `aheadStart=${aheadStart[0]}`);
+
+  // Прогрес на старті — ще нічого не пройдено; на фініші — усе сіре.
+  const atStart = splitRouteSegmentsAtProgress(QUALITY_ROUTE, segments, 0);
+  assert.equal(atStart.features.filter((feature) => feature.properties.passed).length, 0);
+  const atFinish = splitRouteSegmentsAtProgress(QUALITY_ROUTE, segments, totalKm + 100);
+  assert.equal(atFinish.features.length, 3);
+  assert.ok(atFinish.features.every((feature) => feature.properties.passed === true));
+
+  assert.deepEqual(splitRouteSegmentsAtProgress(QUALITY_ROUTE, [], 5).features, []);
 });

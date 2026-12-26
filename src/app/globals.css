@@ -770,3 +770,33 @@ main[data-drawer-open="true"] .vialy-add-event-button {
     animation: none;
   }
 }
+
+/* ============================================================================
+ * Етап 14: компактний пошук «Куди їдемо?»
+ * ========================================================================== */
+
+@keyframes vialy-search-expand {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scaleY(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+.vialy-search-body {
+  transform-origin: top center;
+  animation: vialy-search-expand 0.22s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.vialy-search-panel--compact {
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vialy-search-body {
+    animation: none;
+  }
+}

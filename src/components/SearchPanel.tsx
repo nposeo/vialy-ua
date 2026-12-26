@@ -28,6 +28,7 @@ import {
   RotateCcw,
   Route as RouteIcon,
   Ruler,
+  Search,
   Star,
   X,
 } from 'lucide-react';
@@ -722,7 +723,8 @@ export default function SearchPanel({
   onShowPoiOnMap,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  // Етап 14: за замовчуванням панель компактна — один рядок «Куди їдемо?».
+  const [isCollapsed, setIsCollapsed] = useState(true);
 
   // Пальне: налаштування з localStorage; під час гідрації використовуємо
   // дефолтний знімок, а після монтування useSyncExternalStore віддає збережений.
@@ -738,13 +740,96 @@ export default function SearchPanel({
 
   const fastRoute = useMemo(() => pickBestRoute(routes, 'fast'), [routes]);
 
+  const handleExpand = useCallback((focusDestination: boolean) => {
+    setIsCollapsed(false);
+    if (!focusDestination) return;
+    window.setTimeout(() => {
+      const input = document.getElementById('destination-input') as HTMLInputElement | null;
+      input?.focus();
+    }, 0);
+  }, []);
+
+  const handleCollapse = useCallback(() => {
+    setIsCollapsed(true);
+  }, []);
+
+  const collapsedDestination = destinationQuery.trim()
+    ? destinationQuery.trim()
+    : destination?.label?.trim() ?? '';
+
+  if (isCollapsed) {
+    return (
+      <section
+        aria-label="Пошук маршруту"
+        className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:right-auto md:top-5 md:w-[400px]"
+      >
+        <div className="vialy-search-panel--compact flex items-center gap-2 rounded-2xl border border-slate-200/80 bg-white/95 p-2 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl transition-shadow duration-200">
+          <div
+            aria-hidden="true"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-500/25"
+          >
+            <RouteIcon className="h-4 w-4" />
+          </div>
+          <button
+            type="button"
+            onClick={() => handleExpand(true)}
+            aria-label="Куди їдемо? Відкрити пошук маршруту"
+            title="Куди їдемо?"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left transition hover:border-blue-300 hover:bg-blue-50/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          >
+            <Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span
+              className={`truncate text-sm ${
+                collapsedDestination
+                  ? 'font-semibold text-slate-900'
+                  : 'font-normal text-slate-400'
+              }`}
+            >
+              {collapsedDestination || 'Куди їдемо?'}
+            </span>
+          </button>
+          <Link
+            href="/roads"
+            aria-label="Список трас України"
+            title="📋 Список трас України — каталог усіх трас"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-sky-200 bg-sky-50 text-base leading-none shadow-sm transition hover:border-sky-300 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <span aria-hidden="true">📋</span>
+          </Link>
+          {onOpenLeaderboard && (
+            <button
+              type="button"
+              onClick={onOpenLeaderboard}
+              aria-label="Відкрити топ водіїв тижня"
+              title="Топ водіїв тижня"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-lg leading-none shadow-sm transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <span aria-hidden="true">🏆</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => handleExpand(false)}
+            aria-expanded={false}
+            aria-controls="search-panel-body"
+            aria-label="Розгорнути панель маршруту"
+            title="Розгорнути пошук"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          >
+            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label="Пошук маршруту"
-      className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:top-5 md:right-auto md:w-[400px]"
+      className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:right-auto md:top-5 md:w-[400px]"
     >
       <div className="vialy-search-panel max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl md:max-h-[calc(100dvh-2.5rem)]">
-        <div className={`flex items-center justify-between gap-3 ${isCollapsed ? '' : 'mb-3'}`}>
+        <div className="mb-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-500/25">
               <RouteIcon className="h-5 w-5" aria-hidden="true" />
@@ -774,143 +859,142 @@ export default function SearchPanel({
                 onClick={onOpenLeaderboard}
                 aria-label="Відкрити топ водіїв тижня"
                 title="Топ водіїв тижня"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-lg leading-none shadow-sm transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 md:hidden"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-lg leading-none shadow-sm transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
                 <span aria-hidden="true">🏆</span>
               </button>
             )}
             <button
               type="button"
-              onClick={() => setIsCollapsed((collapsed) => !collapsed)}
-              aria-expanded={!isCollapsed}
+              onClick={handleCollapse}
+              aria-expanded={true}
               aria-controls="search-panel-body"
-              aria-label={isCollapsed ? 'Розгорнути панель маршруту' : 'Згорнути панель маршруту'}
-              title={isCollapsed ? 'Розгорнути панель' : 'Згорнути панель, щоб побачити маршрут на карті'}
+              aria-label="Згорнути панель маршруту"
+              title="Згорнути панель, щоб побачити маршрут на карті"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
             >
-              {isCollapsed ? (
-                <ChevronDown className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <ChevronUp className="h-4 w-4" aria-hidden="true" />
-              )}
+              <ChevronUp className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        {!isCollapsed && (
-          <div id="search-panel-body">
-        <div className="flex items-stretch gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <AddressField
-              id="origin-input"
-              label="Звідки"
-              placeholder="Місто або адреса, напр. Київ"
-              accent="origin"
-              query={originQuery}
-              selected={origin}
-              onQueryChange={onOriginQueryChange}
-              onSelect={onOriginChange}
-            />
-            <AddressField
-              id="destination-input"
-              label="Куди"
-              placeholder="Місто або адреса, напр. Львів"
-              accent="destination"
-              query={destinationQuery}
-              selected={destination}
-              onQueryChange={onDestinationQueryChange}
-              onSelect={onDestinationChange}
-            />
-          </div>
-          <button
-            type="button"
-            onClick={onSwap}
-            disabled={!origin && !destination && originQuery.length === 0 && destinationQuery.length === 0}
-            aria-label="Поміняти місцями «Звідки» та «Куди»"
-            title="Поміняти місцями"
-            className="flex w-10 shrink-0 items-center justify-center self-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ArrowDownUp className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="mt-3">
-          <div
-            role="group"
-            aria-label="Режим побудови маршруту"
-            className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
-          >
-            {MODE_OPTIONS.map((option) => {
-              const isActive = option.value === mode;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => onModeChange(option.value)}
-                  className={`rounded-lg px-3 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                    isActive
-                      ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-1.5 px-1 text-[11px] text-slate-500">{activeMode.hint}</p>
-        </div>
-
-        {isRouting && (
-          <div
-            role="status"
-            className="mt-3 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-3 py-2.5 text-xs font-medium text-blue-700"
-          >
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-            Будуємо маршрут і аналізуємо покриття…
-          </div>
-        )}
-
-        {routingError && !isRouting && (
-          <div
-            role="alert"
-            className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700"
-          >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <p className="font-medium">{routingError}</p>
-              <button
-                type="button"
-                onClick={onRetry}
-                className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-red-700 ring-1 ring-red-200 transition hover:bg-red-100"
-              >
-                <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                Спробувати ще раз
-              </button>
+        <div id="search-panel-body" className="vialy-search-body">
+          <div className="flex items-stretch gap-2">
+            <div className="min-w-0 flex-1 space-y-2">
+              <AddressField
+                id="origin-input"
+                label="Звідки"
+                placeholder="Місто або адреса, напр. Київ"
+                accent="origin"
+                query={originQuery}
+                selected={origin}
+                onQueryChange={onOriginQueryChange}
+                onSelect={onOriginChange}
+              />
+              <AddressField
+                id="destination-input"
+                label="Куди"
+                placeholder="Місто або адреса, напр. Львів"
+                accent="destination"
+                query={destinationQuery}
+                selected={destination}
+                onQueryChange={onDestinationQueryChange}
+                onSelect={onDestinationChange}
+              />
             </div>
+            <button
+              type="button"
+              onClick={onSwap}
+              disabled={
+                !origin &&
+                !destination &&
+                originQuery.length === 0 &&
+                destinationQuery.length === 0
+              }
+              aria-label="Поміняти місцями «Звідки» та «Куди»"
+              title="Поміняти місцями"
+              className="flex w-10 shrink-0 items-center justify-center self-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ArrowDownUp className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
-        )}
 
-        {selectedRoute && !isRouting && !routingError && (
-          <RouteSummary
-            route={selectedRoute}
-            mode={mode}
-            totalRoutes={routes.length}
-            onReset={onReset}
-            fastRoute={fastRoute}
-            fuelSettings={fuelSettings}
-            onFuelSettingsChange={handleFuelSettingsChange}
-            onShowPoiOnMap={onShowPoiOnMap}
-          />
-        )}
-
-        <p className="vialy-panel-hint mt-3 hidden items-center gap-1.5 text-[11px] text-slate-400 md:flex">
-          <MousePointerClick className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          Натисніть на дорогу, щоб переглянути оцінки та залишити відгук.
-        </p>
+          <div className="mt-3">
+            <div
+              role="group"
+              aria-label="Режим побудови маршруту"
+              className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+            >
+              {MODE_OPTIONS.map((option) => {
+                const isActive = option.value === mode;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => onModeChange(option.value)}
+                    className={`rounded-lg px-3 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                      isActive
+                        ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 px-1 text-[11px] text-slate-500">{activeMode.hint}</p>
           </div>
-        )}
+
+          {isRouting && (
+            <div
+              role="status"
+              className="mt-3 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-3 py-2.5 text-xs font-medium text-blue-700"
+            >
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+              Будуємо маршрут і аналізуємо покриття…
+            </div>
+          )}
+
+          {routingError && !isRouting && (
+            <div
+              role="alert"
+              className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{routingError}</p>
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-red-700 ring-1 ring-red-200 transition hover:bg-red-100"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  Спробувати ще раз
+                </button>
+              </div>
+            </div>
+          )}
+
+          {selectedRoute && !isRouting && !routingError && (
+            <RouteSummary
+              route={selectedRoute}
+              mode={mode}
+              totalRoutes={routes.length}
+              onReset={onReset}
+              fastRoute={fastRoute}
+              fuelSettings={fuelSettings}
+              onFuelSettingsChange={handleFuelSettingsChange}
+              onShowPoiOnMap={onShowPoiOnMap}
+            />
+          )}
+
+          <p className="vialy-panel-hint mt-3 hidden items-center gap-1.5 text-[11px] text-slate-400 md:flex">
+            <MousePointerClick className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Натисніть на дорогу, щоб переглянути оцінки та залишити відгук.
+          </p>
+        </div>
       </div>
     </section>
   );

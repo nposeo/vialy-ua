@@ -22,6 +22,7 @@ import {
   NAV_COURSE_ZOOM,
   NAV_FOLLOW_DURATION_MS,
   acquireScreenWakeLock,
+  buildRouteQualitySegments,
   collectPendingNavigationAlerts,
   collectRouteHazards,
   computeRouteProgress,
@@ -32,11 +33,14 @@ import {
   playNavigationBeep,
   primeNavigationAudio,
   resolveDriverHeading,
+  splitRouteSegmentsAtProgress,
   type DriverFix,
   type NavigationAlert,
   type NavigationMode,
+  type RouteDisplayCollection,
   type RouteHazard,
   type RouteProgress,
+  type RouteQualitySegment,
   type ScreenWakeLockSentinelLike,
 } from '@/services/navigationService';
 import {
@@ -82,6 +86,8 @@ interface MapCanvasProps {
   onFlagRoadEvent: (eventId: number) => Promise<{ reportsFlag: number; hidden: boolean }>;
   /** Повідомляє батьківському компоненту актуальний центр карти (для вибору точки без GPS). */
   onMapCenterChange?: (center: MapPoint) => void;
+  /** Повідомляє батьківському компоненту про нову GPS-фіксацію («Моє місцезнаходження»). */
+  onDriverFixChange?: (fix: DriverFix | null) => void;
   onRoadsLoaded: (data: RoadsData) => void;
   onRoadsError: (message: string) => void;
   onCamerasLoaded: (data: unknown) => void;
@@ -91,6 +97,7 @@ interface MapCanvasProps {
 
 const ROADS_SOURCE = 'roads';
 const ROUTES_SOURCE = 'routes';
+const ROUTE_QUALITY_SOURCE = 'route-quality';
 const CAMERAS_SOURCE = 'cameras';
 const ROUTE_CAMERAS_SOURCE = 'route-cameras';
 const ROUTE_POIS_SOURCE = 'route-pois';
@@ -112,16 +119,17 @@ const ROUTES_ACTIVE_LAYER = 'routes-selected';
 const CAMERAS_CLUSTER_LAYER = 'cameras-clusters';
 const CAMERAS_CLUSTER_COUNT_LAYER = 'cameras-cluster-count';
 const CAMERAS_POINTS_LAYER = 'cameras-points';
-const ROUTE_CAMERAS_HALO_LAYER = 'route-cameras-halo';
 const ROUTE_CAMERAS_LAYER = 'route-cameras';
-const ROUTE_POIS_HALO_LAYER = 'route-pois-halo';
 const ROUTE_POIS_LAYER = 'route-pois';
 const DRIVER_ACCURACY_LAYER = 'driver-accuracy';
 const DRIVER_PULSE_LAYER = 'driver-accuracy-pulse';
 const DRIVER_LAYER = 'driver-arrow';
 
 /** Шари POI на активному маршруті. */
-const ROUTE_POI_LAYERS = [ROUTE_POIS_HALO_LAYER, ROUTE_POIS_LAYER] as const;
+const ROUTE_POI_LAYERS = [ROUTE_POIS_LAYER] as const;
+
+/** Мінімальний зум, з якого показуємо іконки камер/POI на маршруті (з анти-колізією). */
+const ROUTE_OVERLAY_MIN_ZOOM = 6;
 
 /** Тривалість плавної анімації переміщення маркера авто між GPS-фіксаціями. */
 const DRIVER_MOVE_DURATION_MS = 900;
@@ -151,7 +159,6 @@ const CAMERA_LAYERS = [
   CAMERAS_CLUSTER_LAYER,
   CAMERAS_CLUSTER_COUNT_LAYER,
   CAMERAS_POINTS_LAYER,
-  ROUTE_CAMERAS_HALO_LAYER,
   ROUTE_CAMERAS_LAYER,
 ] as const;
 
@@ -486,8 +493,26 @@ function addBaseLayers(map: MapLibreMap): void {
     map.addImage(DRIVER_ICON_ID, driverIcon, { pixelRatio: 2 });
   }
 
+  const routeOverlayIconSize = zoomInterpolate([
+    [ROUTE_OVERLAY_MIN_ZOOM, 0.75],
+    [11, 0.8],
+    [13, 1],
+  ]);
+  // Ключові точки (АЗС і камери з відомим лімітом) видимі завжди, решта плавно
+  // проявляється з zoom 10; колізії прибирає сам MapLibre (sort-key + allow-overlap: false).
+  const routeOverlayIconOpacity = [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    10,
+    ['case', ['==', ['get', 'isKey'], true], 1, 0],
+    11.5,
+    1,
+  ] as unknown as ExpressionSpecification;
+
   map.addSource(ROADS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ROUTES_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(ROUTE_QUALITY_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(CAMERAS_SOURCE, {
     type: 'geojson',
     data: EMPTY_DATA,
@@ -583,13 +608,12 @@ function addBaseLayers(map: MapLibreMap): void {
     {
       id: ROUTES_ACTIVE_LAYER,
       type: 'line',
-      source: ROUTES_SOURCE,
-      filter: ['==', ['get', 'selected'], true],
+      source: ROUTE_QUALITY_SOURCE,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#2563eb',
+        'line-color': ['get', 'color'] as unknown as ExpressionSpecification,
         'line-width': 5.5,
-        'line-opacity': 1,
+        'line-opacity': ['get', 'opacity'] as unknown as ExpressionSpecification,
       },
     },
     {
@@ -631,58 +655,28 @@ function addBaseLayers(map: MapLibreMap): void {
       },
     },
     {
-      id: ROUTE_CAMERAS_HALO_LAYER,
-      type: 'circle',
-      source: ROUTE_CAMERAS_SOURCE,
-      paint: {
-        'circle-radius': 19,
-        'circle-color': '#e11d48',
-        'circle-opacity': 0.22,
-        'circle-stroke-width': 2,
-        'circle-stroke-color': '#e11d48',
-        'circle-stroke-opacity': 0.55,
-      },
-    },
-    {
       id: ROUTE_CAMERAS_LAYER,
       type: 'symbol',
       source: ROUTE_CAMERAS_SOURCE,
+      minzoom: ROUTE_OVERLAY_MIN_ZOOM,
       layout: {
         'icon-image': CAMERA_ICON_ACTIVE_ID,
-        'icon-size': 0.95,
-        'icon-allow-overlap': true,
-        'icon-ignore-placement': true,
+        'icon-size': routeOverlayIconSize,
+        'icon-allow-overlap': false,
+        'icon-ignore-placement': false,
+        'icon-padding': 4,
+        'text-allow-overlap': false,
+        'symbol-sort-key': ['get', 'priority'] as unknown as ExpressionSpecification,
       },
-    },
-    {
-      id: ROUTE_POIS_HALO_LAYER,
-      type: 'circle',
-      source: ROUTE_POIS_SOURCE,
       paint: {
-        'circle-radius': 18,
-        'circle-color': [
-          'match',
-          ['get', 'type'],
-          'tyres',
-          '#64748b',
-          '#0ea5e9',
-        ] as unknown as ExpressionSpecification,
-        'circle-opacity': 0.22,
-        'circle-stroke-width': 2,
-        'circle-stroke-color': [
-          'match',
-          ['get', 'type'],
-          'tyres',
-          '#64748b',
-          '#0ea5e9',
-        ] as unknown as ExpressionSpecification,
-        'circle-stroke-opacity': 0.5,
+        'icon-opacity': routeOverlayIconOpacity,
       },
     },
     {
       id: ROUTE_POIS_LAYER,
       type: 'symbol',
       source: ROUTE_POIS_SOURCE,
+      minzoom: ROUTE_OVERLAY_MIN_ZOOM,
       layout: {
         'icon-image': [
           'match',
@@ -691,9 +685,15 @@ function addBaseLayers(map: MapLibreMap): void {
           POI_TYRES_ICON_ID,
           POI_FUEL_ICON_ID,
         ] as unknown as ExpressionSpecification,
-        'icon-size': 0.9,
-        'icon-allow-overlap': true,
-        'icon-ignore-placement': true,
+        'icon-size': routeOverlayIconSize,
+        'icon-allow-overlap': false,
+        'icon-ignore-placement': false,
+        'icon-padding': 4,
+        'text-allow-overlap': false,
+        'symbol-sort-key': ['get', 'priority'] as unknown as ExpressionSpecification,
+      },
+      paint: {
+        'icon-opacity': routeOverlayIconOpacity,
       },
     },
     {
@@ -778,6 +778,11 @@ function applyRoutesData(
   );
 }
 
+/** Оновлює кольорові сегменти активного маршруту (якість покриття + пройдений шлях). */
+function applyRouteQualityData(map: MapLibreMap, data: RouteDisplayCollection): void {
+  void getGeoJsonSource(map, ROUTE_QUALITY_SOURCE)?.setData(data as unknown as SourceData);
+}
+
 /** Оновлює нативне GeoJSON-джерело POI лише для активного (обраного) маршруту. */
 function applyRoutePoisData(
   map: MapLibreMap,
@@ -789,20 +794,26 @@ function applyRoutePoisData(
 
   const route = routes.find((item) => item.id === selectedRouteId);
   const pois = route?.pois ?? [];
-  const features = pois.map((poi) => ({
-    type: 'Feature',
-    id: poi.id,
-    properties: {
+  const features = pois.map((poi) => {
+    // На низькому зумі пріоритетно показуємо АЗС; шиномонтажі проявляються з zoom 10.
+    const isKey = poi.type === 'fuel';
+    return {
+      type: 'Feature',
       id: poi.id,
-      type: poi.type,
-      name: poi.name,
-      km: poi.km,
-    },
-    geometry: {
-      type: 'Point',
-      coordinates: [poi.lon, poi.lat],
-    },
-  }));
+      properties: {
+        id: poi.id,
+        type: poi.type,
+        name: poi.name,
+        km: poi.km,
+        isKey,
+        priority: isKey ? 0 : 100,
+      },
+      geometry: {
+        type: 'Point',
+        coordinates: [poi.lon, poi.lat],
+      },
+    };
+  });
 
   void source.setData({
     type: 'FeatureCollection',
@@ -935,12 +946,20 @@ function applyHighlightedCameras(
 
   const features = cameras.features
     .filter((feature) => highlightedIds.has(feature.properties.id))
-    .map((feature) => ({
-      type: 'Feature',
-      id: feature.id,
-      properties: feature.properties,
-      geometry: feature.geometry,
-    }));
+    .map((feature) => {
+      // Камери з відомим обмеженням швидкості — ключові на низькому зумі.
+      const isKey = feature.properties.speedLimit !== null;
+      return {
+        type: 'Feature',
+        id: feature.id,
+        properties: {
+          ...feature.properties,
+          isKey,
+          priority: isKey ? 0 : 100,
+        },
+        geometry: feature.geometry,
+      };
+    });
 
   void source.setData({ type: 'FeatureCollection', features } as unknown as SourceData);
 }
@@ -1296,6 +1315,7 @@ export default function MapCanvas({
   onVoteRoadEvent,
   onFlagRoadEvent,
   onMapCenterChange,
+  onDriverFixChange,
   onRoadsLoaded,
   onRoadsError,
   onCamerasLoaded,
@@ -1367,6 +1387,27 @@ export default function MapCanvas({
     [selectedRoute],
   );
 
+  // Кольорові сегменти активного маршруту за рейтингом трас під ним (етап 14).
+  const routeQualitySegments = useMemo<RouteQualitySegment[]>(
+    () =>
+      selectedRoute
+        ? buildRouteQualitySegments(selectedRoute, roads?.features ?? [])
+        : [],
+    [selectedRoute, roads],
+  );
+
+  // Під час ведення водія ділимо маршрут на пройдену (сіру) та майбутню (кольорову)
+  // частини навколо позиції стрілки.
+  const splitProgressKm =
+    navMode !== 'off' && navProgress?.isSnapped ? navProgress.progressKm : null;
+  const routeDisplayData = useMemo<RouteDisplayCollection>(
+    () =>
+      selectedRoute
+        ? splitRouteSegmentsAtProgress(selectedRoute, routeQualitySegments, splitProgressKm)
+        : { type: 'FeatureCollection', features: [] },
+    [selectedRoute, routeQualitySegments, splitProgressKm],
+  );
+
   useEffect(() => {
     hazardsRef.current = routeHazards;
   }, [routeHazards]);
@@ -1392,11 +1433,13 @@ export default function MapCanvas({
     onVoteRoadEvent,
     onFlagRoadEvent,
     onMapCenterChange,
+    onDriverFixChange,
     onRoadsLoaded,
     onRoadsError,
     onCamerasLoaded,
     onRoadSelect,
     onBackgroundClick,
+    routeDisplayData,
   });
 
   useEffect(() => {
@@ -1416,11 +1459,13 @@ export default function MapCanvas({
       onVoteRoadEvent,
       onFlagRoadEvent,
       onMapCenterChange,
+      onDriverFixChange,
       onRoadsLoaded,
       onRoadsError,
       onCamerasLoaded,
       onRoadSelect,
       onBackgroundClick,
+      routeDisplayData,
     };
   });
 
@@ -1431,88 +1476,89 @@ export default function MapCanvas({
     poiPopupRef.current = null;
   }, []);
 
-  /** Запускає безперервне відстеження GPS (watchPosition, висока точність). */
-  const startGeolocation = useCallback(() => {
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      setGpsError('Браузер не підтримує геолокацію.');
-      return;
-    }
-    if (watchIdRef.current !== null) return;
+  /** Обробляє нову GPS-фіксацію: оновлює маркер, «Моє місцезнаходження» та попередження. */
+  const applyGeolocationFix = useCallback((position: GeolocationPosition) => {
+    const coords = position.coords;
+    const rawHeading = coords.heading;
+    const rawSpeed = coords.speed;
+    const fix: DriverFix = {
+      lon: coords.longitude,
+      lat: coords.latitude,
+      accuracy:
+        typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy)
+          ? coords.accuracy
+          : 20,
+      heading:
+        typeof rawHeading === 'number' && Number.isFinite(rawHeading) && rawHeading >= 0
+          ? normalizeHeading(rawHeading)
+          : null,
+      speed:
+        typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= 0
+          ? rawSpeed
+          : null,
+      timestamp: position.timestamp,
+    };
 
-    setGpsActive(true);
-    gpsActiveRef.current = true;
+    gpsFixRef.current = fix;
+    setGpsFix(fix);
     setGpsError(null);
+    latestRef.current.onDriverFixChange?.(fix);
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (position) => {
-        const coords = position.coords;
-        const rawHeading = coords.heading;
-        const rawSpeed = coords.speed;
-        const fix: DriverFix = {
-          lon: coords.longitude,
-          lat: coords.latitude,
-          accuracy:
-            typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy)
-              ? coords.accuracy
-              : 20,
-          heading:
-            typeof rawHeading === 'number' &&
-            Number.isFinite(rawHeading) &&
-            rawHeading >= 0
-              ? normalizeHeading(rawHeading)
-              : null,
-          speed:
-            typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= 0
-              ? rawSpeed
-              : null,
-          timestamp: position.timestamp,
-        };
+    if (navModeRef.current === 'off') return;
 
-        gpsFixRef.current = fix;
-        setGpsFix(fix);
-        setGpsError(null);
+    const current = latestRef.current;
+    const activeRoute =
+      current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
+    if (!activeRoute) return;
+    const progress = computeRouteProgress(activeRoute, fix);
+    if (!progress) return;
 
-        if (navModeRef.current === 'off') return;
+    const pending = collectPendingNavigationAlerts(
+      hazardsRef.current,
+      progress.progressKm,
+      alertedHazardKeysRef.current,
+    );
+    if (pending.length === 0) return;
 
-        const current = latestRef.current;
-        const activeRoute =
-          current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
-        if (!activeRoute) return;
-        const progress = computeRouteProgress(activeRoute, fix);
-        if (!progress) return;
+    for (const item of pending) alertedHazardKeysRef.current.add(item.key);
+    const nearest = pending[0];
+    setNavAlert(nearest);
+    if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
+    alertTimerRef.current = window.setTimeout(() => {
+      alertTimerRef.current = null;
+      setNavAlert((currentAlert) =>
+        currentAlert && currentAlert.key === nearest.key ? null : currentAlert,
+      );
+    }, NAV_ALERT_VISIBLE_MS);
 
-        const pending = collectPendingNavigationAlerts(
-          hazardsRef.current,
-          progress.progressKm,
-          alertedHazardKeysRef.current,
-        );
-        if (pending.length === 0) return;
+    if (soundEnabledRef.current) playNavigationBeep(nearest.kind);
+    if (typeof navigator.vibrate === 'function') {
+      navigator.vibrate(nearest.kind === 'camera' ? 80 : [80, 60, 80]);
+    }
+  }, []);
 
-        for (const item of pending) alertedHazardKeysRef.current.add(item.key);
-        const nearest = pending[0];
-        setNavAlert(nearest);
-        if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
-        alertTimerRef.current = window.setTimeout(() => {
-          alertTimerRef.current = null;
-          setNavAlert((currentAlert) =>
-            currentAlert && currentAlert.key === nearest.key ? null : currentAlert,
-          );
-        }, NAV_ALERT_VISIBLE_MS);
+  /**
+   * Запускає GPS: `getCurrentPosition` для швидкої першої фіксації та
+   * `watchPosition` для подальшого «м'якого» супроводу. У тихому режимі
+   * (автозапуск при вході) відмова в дозволі не показує нав'язливого алерту.
+   */
+  const startGeolocation = useCallback(
+    (options?: { silent?: boolean }) => {
+      const silent = options?.silent === true;
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        if (!silent) setGpsError('Браузер не підтримує геолокацію.');
+        return;
+      }
+      if (watchIdRef.current !== null) return;
 
-        if (soundEnabledRef.current) playNavigationBeep(nearest.kind);
-        if (typeof navigator.vibrate === 'function') {
-          navigator.vibrate(nearest.kind === 'camera' ? 80 : [80, 60, 80]);
-        }
-      },
-      (positionError) => {
-        let message = 'Не вдалося визначити місцезнаходження.';
-        if (positionError.code === 1) {
-          message = 'Доступ до геолокації заборонено. Дозвольте доступ у налаштуваннях браузера.';
-        } else if (positionError.code === 2) {
-          message = 'Не вдалося визначити місцезнаходження. Перевірте GPS.';
-        } else if (positionError.code === 3) {
-          message = 'Час очікування GPS вичерпано.';
-        }
+      setGpsActive(true);
+      gpsActiveRef.current = true;
+      if (!silent) setGpsError(null);
+
+      const handlePosition = (position: GeolocationPosition): void => {
+        applyGeolocationFix(position);
+      };
+      const handleError = (positionError: GeolocationPositionError): void => {
         if (watchIdRef.current !== null) {
           navigator.geolocation.clearWatch(watchIdRef.current);
           watchIdRef.current = null;
@@ -1521,11 +1567,40 @@ export default function MapCanvas({
         setGpsActive(false);
         navModeRef.current = 'off';
         setNavMode('off');
+        if (silent) return;
+
+        let message = 'Не вдалося визначити місцезнаходження.';
+        if (positionError.code === 1) {
+          message = 'Доступ до геолокації заборонено. Дозвольте доступ у налаштуваннях браузера.';
+        } else if (positionError.code === 2) {
+          message = 'Не вдалося визначити місцезнаходження. Перевірте GPS.';
+        } else if (positionError.code === 3) {
+          message = 'Час очікування GPS вичерпано.';
+        }
         setGpsError(message);
-      },
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 },
-    );
-  }, []);
+      };
+
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            if (!gpsFixRef.current) applyGeolocationFix(position);
+          },
+          () => undefined,
+          { enableHighAccuracy: true, maximumAge: 30000, timeout: 12000 },
+        );
+        watchIdRef.current = navigator.geolocation.watchPosition(
+          handlePosition,
+          handleError,
+          { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
+        );
+      } catch {
+        gpsActiveRef.current = false;
+        setGpsActive(false);
+        if (!silent) setGpsError('Не вдалося запустити геолокацію.');
+      }
+    },
+    [applyGeolocationFix],
+  );
 
   // Прибираємо GPS-спостереження й таймер попередження під час розмонтування.
   useEffect(() => {
@@ -1545,6 +1620,18 @@ export default function MapCanvas({
       }
     };
   }, []);
+
+  // Етап 14: автоматично визначаємо місцезнаходження при вході без натискання «🎯».
+  // Камеру не рухаємо й не показуємо нав'язливих помилок, якщо дозвіл відхилено.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      startGeolocation({ silent: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [startGeolocation]);
 
   /**
    * Кнопка «Моє місцезнаходження»: перший клік вмикає GPS і слідкування,
@@ -1940,6 +2027,7 @@ export default function MapCanvas({
         applyRoadsData(map, current.roads);
         applyRoutesData(map, current.routes, current.selectedRouteId);
         applyRoutePoisData(map, current.routes, current.selectedRouteId);
+        applyRouteQualityData(map, current.routeDisplayData);
         applyRoadSelection(map, current.selectedRoadId);
         applyCamerasData(map, current.cameras);
         applyHighlightedCameras(map, current.cameras, current.highlightedCameraIds);
@@ -2221,6 +2309,13 @@ export default function MapCanvas({
       closeCameraPopup();
     }
   }, [routes, selectedRouteId, closeCameraPopup]);
+
+  // Кольорові сегменти маршруту за якістю покриття та пройдений шлях.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current) return;
+    applyRouteQualityData(map, routeDisplayData);
+  }, [routeDisplayData]);
 
   useEffect(() => {
     const map = mapRef.current;

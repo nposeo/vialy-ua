@@ -26,6 +26,7 @@ import {
 } from '@/services/gamificationService';
 import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
 import type { PublishDriveSessionResult } from '@/services/driveModeService';
+import type { DriverFix } from '@/services/navigationService';
 import {
   buildRouteAlternatives,
   pickBestRoute,
@@ -53,6 +54,22 @@ import {
   type RouteAlternative,
   type RouteMode,
 } from '@/types/road';
+
+const MY_LOCATION_ID = 'my-location';
+const MY_LOCATION_LABEL = 'Моє місцезнаходження';
+
+/** Формує віртуальний пункт «Моє місцезнаходження» з GPS-координат. */
+function buildMyLocation(point: MapPoint | null): GeocodingResult | null {
+  if (!point || !Number.isFinite(point.lng) || !Number.isFinite(point.lat)) return null;
+  return {
+    id: MY_LOCATION_ID,
+    label: MY_LOCATION_LABEL,
+    name: MY_LOCATION_LABEL,
+    details: `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`,
+    lng: point.lng,
+    lat: point.lat,
+  };
+}
 
 const ROUTING_ERROR_MESSAGE =
   'Не вдалося побудувати маршрут. Перевірте з’єднання з інтернетом або спробуйте ще раз.';
@@ -182,6 +199,9 @@ export default function HomeClient() {
   const [destination, setDestination] = useState<GeocodingResult | null>(null);
   const [originQuery, setOriginQuery] = useState('');
   const [destinationQuery, setDestinationQuery] = useState('');
+  // Останні GPS-координати водія («Моє місцезнаходження») з MapCanvas (етап 14).
+  const [driverLocation, setDriverLocation] = useState<MapPoint | null>(null);
+  const driverLocationRef = useRef<MapPoint | null>(null);
 
   const [mode, setMode] = useState<RouteMode>('fast');
   const [routes, setRoutes] = useState<RouteAlternative[]>([]);
@@ -247,6 +267,28 @@ export default function HomeClient() {
 
     return changed ? { ...baseRoads, features } : baseRoads;
   }, [baseRoads, localRatings, remoteRatings]);
+
+  const myLocation = useMemo(() => buildMyLocation(driverLocation), [driverLocation]);
+  const effectiveOrigin = origin ?? myLocation;
+  const hasMyLocation = myLocation !== null;
+
+  const handleDriverFixChange = useCallback((fix: DriverFix | null) => {
+    if (!fix || !Number.isFinite(fix.lon) || !Number.isFinite(fix.lat)) {
+      driverLocationRef.current = null;
+      setDriverLocation(null);
+      return;
+    }
+    const next = { lng: fix.lon, lat: fix.lat };
+    driverLocationRef.current = next;
+    setDriverLocation(next);
+    // Поки користувач не обрав інший пункт відправлення, показуємо
+    // «Моє місцезнаходження» в полі «Звідки».
+    setOriginQuery((previous) => {
+      const trimmed = previous.trim();
+      if (trimmed === '' || trimmed === MY_LOCATION_LABEL) return MY_LOCATION_LABEL;
+      return previous;
+    });
+  }, []);
 
   const roadsRef = useRef<RoadsData | null>(null);
   useEffect(() => {
@@ -447,7 +489,11 @@ export default function HomeClient() {
   // Побудова маршрутів: перезапускається при зміні точок, готовності даних або повторі.
   // Оновлення рейтингу не запускає повторний запит до OSRM — метрики перераховуються нижче.
   useEffect(() => {
-    if (!origin || !destination || !isDataReady) return;
+    // Старт маршруту: явно вибраний пункт або актуальне «Моє місцезнаходження».
+    // Залежимо від hasMyLocation (буль), щоб щосекундні GPS-фіксації не перебудовували маршрут.
+    const routeOrigin: GeocodingResult | null =
+      origin ?? (hasMyLocation ? buildMyLocation(driverLocationRef.current) : null);
+    if (!routeOrigin || !destination || !isDataReady) return;
 
     const currentRoads = roadsRef.current;
     if (!currentRoads || currentRoads.features.length === 0) return;
@@ -460,7 +506,7 @@ export default function HomeClient() {
       setRoutingError(null);
       try {
         const alternatives = await buildRouteAlternatives(
-          origin as GeocodingResult,
+          routeOrigin as GeocodingResult,
           destination as GeocodingResult,
           currentRoads?.features ?? [],
           camerasRef.current?.features ?? [],
@@ -485,7 +531,7 @@ export default function HomeClient() {
       active = false;
       controller.abort();
     };
-  }, [origin, destination, isDataReady, retryToken]);
+  }, [origin, destination, hasMyLocation, isDataReady, retryToken]);
 
   // Свіжі оцінки з бази (або щойно надісланий відгук) одразу впливають на
   // метрики вже побудованих маршрутів, зокрема на вибір режиму «Комфорт».
@@ -587,16 +633,18 @@ export default function HomeClient() {
   );
 
   const handleSwap = useCallback(() => {
-    setOriginQuery(destinationQuery);
-    setDestinationQuery(originQuery);
-    setOrigin(destination);
-    setDestination(origin);
-  }, [destination, destinationQuery, origin, originQuery]);
+    const nextOrigin = destination;
+    const nextDestination = effectiveOrigin;
+    setOriginQuery(destinationQuery || nextOrigin?.label || '');
+    setDestinationQuery(originQuery || nextDestination?.label || '');
+    setOrigin(nextOrigin);
+    setDestination(nextDestination);
+  }, [destination, destinationQuery, effectiveOrigin, originQuery]);
 
   const handleResetRoute = useCallback(() => {
     setOrigin(null);
     setDestination(null);
-    setOriginQuery('');
+    setOriginQuery(driverLocationRef.current ? MY_LOCATION_LABEL : '');
     setDestinationQuery('');
     setRetryToken(0);
     clearRouteState();
@@ -739,12 +787,13 @@ export default function HomeClient() {
         selectedRoadId={selectedRoadId}
         focusRoadId={focusRoadId}
         focusRef={focusRoadRef}
-        origin={origin}
+        origin={effectiveOrigin}
         destination={destination}
         roadEvents={roadEvents}
         onVoteRoadEvent={handleVoteRoadEvent}
         onFlagRoadEvent={handleFlagRoadEvent}
         onMapCenterChange={setMapCenter}
+        onDriverFixChange={handleDriverFixChange}
         onRoadsLoaded={handleRoadsLoaded}
         onRoadsError={handleRoadsError}
         onCamerasLoaded={handleCamerasLoaded}
@@ -753,7 +802,7 @@ export default function HomeClient() {
       />
 
       <SearchPanel
-        origin={origin}
+        origin={effectiveOrigin}
         destination={destination}
         originQuery={originQuery}
         destinationQuery={destinationQuery}
@@ -773,19 +822,6 @@ export default function HomeClient() {
         onOpenLeaderboard={handleOpenLeaderboard}
         onShowPoiOnMap={handleShowPoiOnMap}
       />
-
-      <button
-        type="button"
-        onClick={handleOpenLeaderboard}
-        aria-label="Відкрити топ водіїв тижня"
-        title="Топ водіїв тижня"
-        className="vialy-leaderboard-button pointer-events-auto absolute right-5 top-5 z-20 hidden items-center gap-2 rounded-full border border-amber-200/80 bg-white/95 px-3.5 py-2 text-xs font-bold text-slate-800 shadow-[0_12px_35px_-10px_rgba(15,23,42,0.3)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 md:inline-flex"
-      >
-        <span aria-hidden="true" className="text-base leading-none">
-          🏆
-        </span>
-        Топ тижня
-      </button>
 
       <div
         className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${

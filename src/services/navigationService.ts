@@ -5,9 +5,9 @@
  * Чисті функції не залежать від React і браузера, тому легко тестуються в Node.
  */
 
-import { bearing, length, lineString, nearestPointOnLine, point } from '@turf/turf';
+import { bearing, length, lineSliceAlong, lineString, nearestPointOnLine, point } from '@turf/turf';
 import type { Feature, LineString } from 'geojson';
-import type { RouteAlternative } from '../types/road';
+import type { RoadFeature, RouteAlternative } from '../types/road';
 import type { RoadEventType } from '../types/event';
 
 /** У межах цієї відстані (м) іконка авто візуально притягується до лінії маршруту. */
@@ -350,6 +350,492 @@ export function formatNavRemaining(
   }
 
   return `Залишилося ${distance} • ~${time}`;
+}
+
+/* ============================================================================
+ * Етап 14: кольоровий маршрут за якістю покриття та «стирання» пройденого шляху
+ * ========================================================================== */
+
+/** Кольори сегментів активного маршруту за категорією якості покриття. */
+export const ROUTE_QUALITY_COLORS: Record<RouteQualityTier, string> = {
+  good: '#22c55e',
+  fair: '#eab308',
+  poor: '#ef4444',
+  unknown: '#2563eb',
+};
+
+/** Пройдена частина маршруту під час навігації: приглушений сірий. */
+export const ROUTE_PASSED_COLOR = '#94a3b8';
+export const ROUTE_PASSED_OPACITY = 0.45;
+
+/** Пороги категорій покриття: >= 4.0 — добре, 2.5–3.9 — задовільно, < 2.5 — погано. */
+export const ROUTE_GOOD_RATING_MIN = 4;
+export const ROUTE_FAIR_RATING_MIN = 2.5;
+
+/** Крок дискретизації маршруту для пошуку оцінки траси під ним, км. */
+export const ROUTE_QUALITY_SAMPLE_KM = 0.1;
+/** Верхня межа кількості точок аналізу, щоб довгі маршрути не гальмували карту. */
+export const ROUTE_QUALITY_MAX_SAMPLES = 1500;
+/** Допуск пошуку оціненої траси під точкою маршруту, км (~60 м). */
+export const ROUTE_QUALITY_TOLERANCE_KM = 0.06;
+
+/** Розмір клітинки просторового індексу трас для визначення кольору маршруту, градуси. */
+const ROUTE_QUALITY_GRID_DEG = 0.02;
+const DEG_TO_RAD = Math.PI / 180;
+const EARTH_RADIUS_KM = 6371.0088;
+const KM_PER_DEG_LAT = 110.574;
+const KM_PER_DEG_LON_EQUATOR = 111.320;
+
+export type RouteQualityTier = 'good' | 'fair' | 'poor' | 'unknown';
+
+/** Сегмент маршруту з однаковою категорією якості покриття. */
+export interface RouteQualitySegment {
+  startKm: number;
+  endKm: number;
+  /** Середній рейтинг трас під сегментом або null, якщо даних немає. */
+  rating: number | null;
+  tier: RouteQualityTier;
+  color: string;
+  geometry: LineString;
+}
+
+export interface RouteDisplayProperties {
+  color: string;
+  opacity: number;
+  passed: boolean;
+  tier: RouteQualityTier | 'passed';
+}
+
+export type RouteDisplayFeature = Feature<LineString, RouteDisplayProperties>;
+
+export interface RouteDisplayCollection {
+  type: 'FeatureCollection';
+  features: RouteDisplayFeature[];
+}
+
+interface QualityRoadSegment {
+  aLon: number;
+  aLat: number;
+  bLon: number;
+  bLat: number;
+  rating: number;
+}
+
+/** Просторовий індекс сегментів оцінених трас для швидкого пошуку під маршрутом. */
+export interface RoadQualityIndex {
+  cellSize: number;
+  cells: Map<string, QualityRoadSegment[]>;
+}
+
+/** Категорія покриття для рейтингу (null/NaN — невідомо). */
+export function getRouteQualityTier(rating: number | null | undefined): RouteQualityTier {
+  if (typeof rating !== 'number' || !Number.isFinite(rating)) return 'unknown';
+  if (rating >= ROUTE_GOOD_RATING_MIN) return 'good';
+  if (rating >= ROUTE_FAIR_RATING_MIN) return 'fair';
+  return 'poor';
+}
+
+/** Колір сегмента маршруту за рейтингом траси під ним. */
+export function getRouteQualityColor(rating: number | null | undefined): string {
+  return ROUTE_QUALITY_COLORS[getRouteQualityTier(rating)];
+}
+
+function isValidCoordinate(value: unknown): value is [number, number] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 2 &&
+    Number.isFinite(Number(value[0])) &&
+    Number.isFinite(Number(value[1]))
+  );
+}
+
+/** Будує просторовий індекс оцінених ділянок `/roads.geojson` для фарбування маршруту. */
+export function buildRoadQualityIndex(
+  roads: readonly RoadFeature[] | null | undefined,
+): RoadQualityIndex {
+  const cells = new Map<string, QualityRoadSegment[]>();
+  const cellSize = ROUTE_QUALITY_GRID_DEG;
+  if (!roads || roads.length === 0) return { cellSize, cells };
+
+  for (const road of roads) {
+    const coordinates = road?.geometry?.coordinates;
+    const rating = Number(road?.properties?.rating);
+    if (!Array.isArray(coordinates) || coordinates.length < 2) continue;
+    if (!Number.isFinite(rating)) continue;
+
+    for (let i = 0; i < coordinates.length - 1; i += 1) {
+      const a = coordinates[i];
+      const b = coordinates[i + 1];
+      if (!isValidCoordinate(a) || !isValidCoordinate(b)) continue;
+
+      const segment: QualityRoadSegment = {
+        aLon: a[0],
+        aLat: a[1],
+        bLon: b[0],
+        bLat: b[1],
+        rating,
+      };
+      const minCx = Math.floor(Math.min(a[0], b[0]) / cellSize);
+      const maxCx = Math.floor(Math.max(a[0], b[0]) / cellSize);
+      const minCy = Math.floor(Math.min(a[1], b[1]) / cellSize);
+      const maxCy = Math.floor(Math.max(a[1], b[1]) / cellSize);
+
+      for (let cx = minCx; cx <= maxCx; cx += 1) {
+        for (let cy = minCy; cy <= maxCy; cy += 1) {
+          const key = `${cx}:${cy}`;
+          const bucket = cells.get(key);
+          if (bucket) {
+            bucket.push(segment);
+          } else {
+            cells.set(key, [segment]);
+          }
+        }
+      }
+    }
+  }
+
+  return { cellSize, cells };
+}
+
+function findNearestRoadRating(
+  index: RoadQualityIndex,
+  lon: number,
+  lat: number,
+): number | null {
+  if (index.cells.size === 0) return null;
+
+  const { cellSize, cells } = index;
+  const cx = Math.floor(lon / cellSize);
+  const cy = Math.floor(lat / cellSize);
+  const lonScale = Math.max(0.05, Math.cos(lat * DEG_TO_RAD));
+  const kx = KM_PER_DEG_LON_EQUATOR * lonScale;
+  const ky = KM_PER_DEG_LAT;
+
+  let bestDistSq = ROUTE_QUALITY_TOLERANCE_KM * ROUTE_QUALITY_TOLERANCE_KM;
+  let bestRating: number | null = null;
+
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      const bucket = cells.get(`${cx + dx}:${cy + dy}`);
+      if (!bucket) continue;
+
+      for (const segment of bucket) {
+        const ax = (segment.aLon - lon) * kx;
+        const ay = (segment.aLat - lat) * ky;
+        const bx = (segment.bLon - lon) * kx;
+        const by = (segment.bLat - lat) * ky;
+        const abx = bx - ax;
+        const aby = by - ay;
+        const lenSq = abx * abx + aby * aby;
+        let t = lenSq > 1e-12 ? -(ax * abx + ay * aby) / lenSq : 0;
+        t = Math.max(0, Math.min(1, t));
+        const px = ax + abx * t;
+        const py = ay + aby * t;
+        const distSq = px * px + py * py;
+
+        if (distSq <= bestDistSq) {
+          bestDistSq = distSq;
+          bestRating = segment.rating;
+        }
+      }
+    }
+  }
+
+  return bestRating;
+}
+
+function haversineKm(a: [number, number], b: [number, number]): number {
+  const dLat = (b[1] - a[1]) * DEG_TO_RAD;
+  const dLon = (b[0] - a[0]) * DEG_TO_RAD;
+  const lat1 = a[1] * DEG_TO_RAD;
+  const lat2 = b[1] * DEG_TO_RAD;
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.sqrt(Math.min(1, Math.max(0, h))));
+}
+
+function computeRouteCumulativeKm(coordinates: readonly [number, number][]): number[] {
+  const cumulative = [0];
+  for (let i = 0; i < coordinates.length - 1; i += 1) {
+    cumulative.push(cumulative[i] + haversineKm(coordinates[i], coordinates[i + 1]));
+  }
+  return cumulative;
+}
+
+function interpolateLinePoint(
+  coordinates: readonly [number, number][],
+  cumulative: readonly number[],
+  km: number,
+): [number, number] {
+  const total = cumulative[cumulative.length - 1] ?? 0;
+  const target = Math.max(0, Math.min(total, km));
+  let lo = 0;
+  let hi = coordinates.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (cumulative[mid] <= target) lo = mid;
+    else hi = mid;
+  }
+  const span = cumulative[hi] - cumulative[lo];
+  const t = span > 1e-12 ? (target - cumulative[lo]) / span : 0;
+  return [
+    coordinates[lo][0] + (coordinates[hi][0] - coordinates[lo][0]) * t,
+    coordinates[lo][1] + (coordinates[hi][1] - coordinates[lo][1]) * t,
+  ];
+}
+
+function sliceCoordinatesByKm(
+  coordinates: readonly [number, number][],
+  cumulative: readonly number[],
+  fromKm: number,
+  toKm: number,
+): [number, number][] | null {
+  const total = cumulative[cumulative.length - 1] ?? 0;
+  const from = Math.max(0, Math.min(total, fromKm));
+  const to = Math.max(from, Math.min(total, toKm));
+  if (to - from < 1e-9) return null;
+
+  const result: [number, number][] = [interpolateLinePoint(coordinates, cumulative, from)];
+  for (let i = 1; i < coordinates.length - 1; i += 1) {
+    if (cumulative[i] > from + 1e-9 && cumulative[i] < to - 1e-9) {
+      result.push([coordinates[i][0], coordinates[i][1]]);
+    }
+  }
+  const endPoint = interpolateLinePoint(coordinates, cumulative, to);
+  const last = result[result.length - 1];
+  if (Math.abs(last[0] - endPoint[0]) > 1e-12 || Math.abs(last[1] - endPoint[1]) > 1e-12) {
+    result.push(endPoint);
+  }
+  return result.length >= 2 ? result : null;
+}
+
+/**
+ * Розбиває геометрію активного маршруту на сегменти за рейтингом трас під ним.
+ * Відсутність даних про покриття позначається нейтральним синім кольором.
+ */
+export function buildRouteQualitySegments(
+  route: Pick<RouteAlternative, 'geometry'>,
+  roads?: readonly RoadFeature[] | null,
+  index?: RoadQualityIndex,
+): RouteQualitySegment[] {
+  const rawCoordinates = route?.geometry?.coordinates;
+  if (!Array.isArray(rawCoordinates) || rawCoordinates.length < 2) return [];
+
+  const coordinates: [number, number][] = [];
+  for (const item of rawCoordinates) {
+    if (!isValidCoordinate(item)) return [];
+    coordinates.push([item[0], item[1]]);
+  }
+
+  const routeLine = lineString(coordinates) as Feature<LineString>;
+  const totalKm = length(routeLine, { units: 'kilometers' });
+  if (!Number.isFinite(totalKm) || totalKm <= 0) return [];
+
+  const cumulative = computeRouteCumulativeKm(coordinates);
+  const geometricKm = cumulative[cumulative.length - 1] ?? 0;
+  if (geometricKm > 0) {
+    const scale = totalKm / geometricKm;
+    for (let i = 0; i < cumulative.length; i += 1) cumulative[i] *= scale;
+  }
+
+  const roadIndex = index ?? buildRoadQualityIndex(roads);
+  const sampleCount = Math.max(
+    1,
+    Math.min(ROUTE_QUALITY_MAX_SAMPLES, Math.ceil(totalKm / ROUTE_QUALITY_SAMPLE_KM)),
+  );
+  const sliceKm = totalKm / sampleCount;
+
+  const segments: RouteQualitySegment[] = [];
+  let runStartKm = 0;
+  let runTier: RouteQualityTier = 'unknown';
+  let ratingSum = 0;
+  let ratedSamples = 0;
+
+  const pushRun = (endKm: number): void => {
+    const geometryCoordinates = sliceCoordinatesByKm(coordinates, cumulative, runStartKm, endKm);
+    if (geometryCoordinates) {
+      const rating =
+        runTier !== 'unknown' && ratedSamples > 0
+          ? Math.round((ratingSum / ratedSamples) * 100) / 100
+          : null;
+      segments.push({
+        startKm: runStartKm,
+        endKm,
+        rating,
+        tier: runTier,
+        color: ROUTE_QUALITY_COLORS[runTier],
+        geometry: { type: 'LineString', coordinates: geometryCoordinates },
+      });
+    }
+  };
+
+  for (let i = 0; i < sampleCount; i += 1) {
+    const targetKm = (i + 0.5) * sliceKm;
+    const [lon, lat] = interpolateLinePoint(coordinates, cumulative, targetKm);
+    const rating = findNearestRoadRating(roadIndex, lon, lat);
+    const tier = getRouteQualityTier(rating);
+
+    if (i === 0) {
+      runTier = tier;
+    } else if (tier !== runTier) {
+      pushRun(i * sliceKm);
+      runStartKm = i * sliceKm;
+      runTier = tier;
+      ratingSum = 0;
+      ratedSamples = 0;
+    }
+
+    if (rating !== null) {
+      ratingSum += rating;
+      ratedSamples += 1;
+    }
+  }
+  pushRun(totalKm);
+
+  return segments;
+}
+
+function makeRouteDisplayFeature(
+  geometry: LineString,
+  color: string,
+  opacity: number,
+  passed: boolean,
+  tier: RouteDisplayProperties['tier'],
+): RouteDisplayFeature {
+  return {
+    type: 'Feature',
+    properties: { color, opacity, passed, tier },
+    geometry,
+  };
+}
+
+function sliceRouteLine(
+  routeLine: Feature<LineString>,
+  coordinates: readonly [number, number][],
+  cumulative: readonly number[],
+  fromKm: number,
+  toKm: number,
+): LineString | null {
+  if (!(toKm > fromKm)) return null;
+  try {
+    const sliced = lineSliceAlong(routeLine, fromKm, toKm, { units: 'kilometers' });
+    const geometry = sliced?.geometry as { type?: string; coordinates?: unknown } | undefined;
+    if (
+      geometry?.type === 'LineString' &&
+      Array.isArray(geometry.coordinates) &&
+      geometry.coordinates.length >= 2
+    ) {
+      return {
+        type: 'LineString',
+        coordinates: geometry.coordinates as [number, number][],
+      };
+    }
+  } catch {
+    // Нижче використовуємо власну нарізку координат як запасний варіант.
+  }
+  const fallback = sliceCoordinatesByKm(coordinates, cumulative, fromKm, toKm);
+  return fallback ? { type: 'LineString', coordinates: fallback } : null;
+}
+
+/**
+ * Готує GeoJSON для шару активного маршруту. Якщо передано `progressKm`,
+ * пройдена частина стає приглушено-сірою (`#94a3b8`, opacity 0.45),
+ * а попереду лишаються яскраві кольори якості покриття.
+ */
+export function splitRouteSegmentsAtProgress(
+  route: Pick<RouteAlternative, 'geometry'>,
+  segments: readonly RouteQualitySegment[],
+  progressKm?: number | null,
+): RouteDisplayCollection {
+  const features: RouteDisplayFeature[] = [];
+  if (segments.length === 0) return { type: 'FeatureCollection', features };
+
+  const rawCoordinates = route?.geometry?.coordinates;
+  if (!Array.isArray(rawCoordinates) || rawCoordinates.length < 2) {
+    return { type: 'FeatureCollection', features };
+  }
+
+  const coordinates: [number, number][] = [];
+  for (const item of rawCoordinates) {
+    if (!isValidCoordinate(item)) return { type: 'FeatureCollection', features };
+    coordinates.push([item[0], item[1]]);
+  }
+
+  const routeLine = lineString(coordinates) as Feature<LineString>;
+  const totalKm = length(routeLine, { units: 'kilometers' });
+  if (!Number.isFinite(totalKm) || totalKm <= 0) {
+    return { type: 'FeatureCollection', features };
+  }
+
+  const cumulative = computeRouteCumulativeKm(coordinates);
+  const geometricKm = cumulative[cumulative.length - 1] ?? 0;
+  if (geometricKm > 0) {
+    const scale = totalKm / geometricKm;
+    for (let i = 0; i < cumulative.length; i += 1) cumulative[i] *= scale;
+  }
+
+  const hasProgress = typeof progressKm === 'number' && Number.isFinite(progressKm);
+  const progress = hasProgress
+    ? Math.min(totalKm, Math.max(0, progressKm as number))
+    : null;
+
+  for (const segment of segments) {
+    if (!(segment.endKm > segment.startKm)) continue;
+
+    if (progress === null || progress <= segment.startKm) {
+      features.push(
+        makeRouteDisplayFeature(segment.geometry, segment.color, 1, false, segment.tier),
+      );
+      continue;
+    }
+
+    if (progress >= segment.endKm) {
+      features.push(
+        makeRouteDisplayFeature(
+          segment.geometry,
+          ROUTE_PASSED_COLOR,
+          ROUTE_PASSED_OPACITY,
+          true,
+          'passed',
+        ),
+      );
+      continue;
+    }
+
+    const passedGeometry = sliceRouteLine(
+      routeLine,
+      coordinates,
+      cumulative,
+      segment.startKm,
+      progress,
+    );
+    if (passedGeometry) {
+      features.push(
+        makeRouteDisplayFeature(
+          passedGeometry,
+          ROUTE_PASSED_COLOR,
+          ROUTE_PASSED_OPACITY,
+          true,
+          'passed',
+        ),
+      );
+    }
+
+    const aheadGeometry = sliceRouteLine(
+      routeLine,
+      coordinates,
+      cumulative,
+      progress,
+      segment.endKm,
+    );
+    if (aheadGeometry) {
+      features.push(
+        makeRouteDisplayFeature(aheadGeometry, segment.color, 1, false, segment.tier),
+      );
+    }
+  }
+
+  return { type: 'FeatureCollection', features };
 }
 
 function getAudioContextCtor(): typeof AudioContext | null {
