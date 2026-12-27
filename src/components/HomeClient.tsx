@@ -231,8 +231,24 @@ export default function HomeClient() {
 
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(readRoadIdFromLocation);
   const [focusRoadId, setFocusRoadId] = useState<string | null>(readRoadIdFromLocation);
-  const [focusRoadRef] = useState<string | null>(readRoadRefFromLocation);
+  const [focusRoadRef, setFocusRoadRef] = useState<string | null>(readRoadRefFromLocation);
   const [installBannerVisible, setInstallBannerVisible] = useState(false);
+
+  // Під час клієнтського переходу на головну (наприклад, кнопкою «Показати на карті»
+  // з каталогу /roads) Next.js оновлює адресу вже після першого рендеру HomeClient,
+  // тому початкові useState могли не побачити ?road=/?ref=. Доганяємо параметри тут.
+  useEffect(() => {
+    const urlRoadId = readRoadIdFromLocation();
+    if (urlRoadId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- синхронізація з URL після клієнтської навігації Next.js
+      setSelectedRoadId((previous) => previous ?? urlRoadId);
+      setFocusRoadId((previous) => previous ?? urlRoadId);
+    }
+    const urlRoadRef = readRoadRefFromLocation();
+    if (urlRoadRef) {
+      setFocusRoadRef((previous) => previous ?? urlRoadRef);
+    }
+  }, []);
 
   const [cameras, setCameras] = useState<CamerasData | null>(null);
   const [showCameras, setShowCameras] = useState(true);

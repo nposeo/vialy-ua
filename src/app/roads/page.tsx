@@ -9,7 +9,7 @@ import { getRoadCatalog } from '@/services/roadSeoService';
 
 const CATALOG_TITLE = 'Всі траси України — Стан та рейтинг доріг | Vialy UA';
 const CATALOG_DESCRIPTION =
-  'Каталог усіх трас України: міжнародні, національні, регіональні та територіальні дороги. Актуальний стан покриття, середній рейтинг, відгуки водіїв і перехід до детальної сторінки кожної траси.';
+  'Каталог усіх трас України: міжнародні, національні, регіональні, територіальні та місцеві дороги. Актуальний стан покриття, середній рейтинг, відгуки водіїв і перехід до детальної сторінки кожної траси.';
 
 export async function generateMetadata(): Promise<Metadata> {
   const baseUrl = await resolveRequestSiteUrl();
@@ -74,7 +74,9 @@ async function CatalogContent() {
           <p className="mt-1.5 text-3xl font-extrabold tracking-tight text-white">
             {catalog.totalSegments.toLocaleString('uk-UA')}
           </p>
-          <p className="mt-1 text-xs text-slate-400">з геометрією та рейтингом покриття</p>
+          <p className="mt-1 text-xs text-slate-400">
+            включно з {catalog.totalLocalSegments.toLocaleString('uk-UA')} місцевими ділянками
+          </p>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
           <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500">
@@ -87,7 +89,12 @@ async function CatalogContent() {
         </div>
       </div>
 
-      <RoadsCatalogClient groups={catalog.groups} totalRoads={catalog.totalRoads} />
+      <RoadsCatalogClient
+        groups={catalog.groups}
+        totalRoads={catalog.totalRoads}
+        localSegments={catalog.localSegments}
+        totalLocalSegments={catalog.totalLocalSegments}
+      />
     </div>
   );
 }

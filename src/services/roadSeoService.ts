@@ -266,10 +266,22 @@ export interface RoadCategoryGroup extends RoadCategoryMeta {
   roads: RoadSummary[];
 }
 
+/** Місцевий сегмент без номера (S/L) для вкладки «Місцеві дороги» в каталозі. */
+export interface LocalRoadSegment {
+  id: string;
+  name: string;
+  roadClass: RoadClass;
+  categoryLabel: string;
+  rating: number;
+  reportsCount: number;
+}
+
 export interface RoadCatalogData {
   groups: RoadCategoryGroup[];
   totalRoads: number;
   totalSegments: number;
+  totalLocalSegments: number;
+  localSegments: LocalRoadSegment[];
   totalReportsCount: number;
 }
 
@@ -328,26 +340,46 @@ export async function getRoadCatalog(): Promise<RoadCatalogData> {
   const [features, remote] = await Promise.all([getRoadsCatalog(), loadRemoteRatings()]);
 
   const grouped = new Map<string, RoadFeature[]>();
+  const localSegments: LocalRoadSegment[] = [];
+  let localReportsCount = 0;
+
   for (const feature of features) {
-    const ref = feature.properties.ref.trim();
-    if (!ref) continue;
+    const { properties } = feature;
+    const ref = properties.ref.trim();
+    if (!ref) {
+      const remoteRating = remote.get(properties.id);
+      const roadClass = properties.roadClass ?? 'L';
+      const rating = clampRating(remoteRating ? remoteRating.rating : properties.rating);
+      const reportsCount = remoteRating
+        ? toNonNegativeInt(remoteRating.reportsCount)
+        : toNonNegativeInt(properties.ratingsCount);
+      localReportsCount += reportsCount;
+      localSegments.push({
+        id: properties.id,
+        name: properties.name,
+        roadClass,
+        categoryLabel: getCategoryLabel(roadClass),
+        rating,
+        reportsCount,
+      });
+      continue;
+    }
     const list = grouped.get(ref);
     if (list) list.push(feature);
     else grouped.set(ref, [feature]);
   }
 
   const summaries: RoadSummary[] = [];
-  let totalSegments = 0;
-  let totalReportsCount = 0;
+  let numberedReportsCount = 0;
 
   for (const [ref, roadFeatures] of grouped) {
     const built = buildRoad(ref, roadFeatures, remote);
     summaries.push(built.summary);
-    totalSegments += built.segments.length;
-    totalReportsCount += built.summary.reportsCount;
+    numberedReportsCount += built.summary.reportsCount;
   }
 
   summaries.sort((a, b) => compareRoadRefs(a.ref, b.ref));
+  localSegments.sort((a, b) => a.name.localeCompare(b.name, 'uk', { numeric: true }));
 
   const groups: RoadCategoryGroup[] = ROAD_CATEGORY_GROUPS.map((meta) => ({
     ...meta,
@@ -357,8 +389,10 @@ export async function getRoadCatalog(): Promise<RoadCatalogData> {
   return {
     groups,
     totalRoads: summaries.length,
-    totalSegments,
-    totalReportsCount,
+    totalSegments: features.length,
+    totalLocalSegments: localSegments.length,
+    localSegments,
+    totalReportsCount: numberedReportsCount + localReportsCount,
   };
 }
 
