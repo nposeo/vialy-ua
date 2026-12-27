@@ -98,6 +98,10 @@ function getRefClassOrder(roadClass: RoadClass): number {
       return 2;
     case 'T':
       return 3;
+    case 'S':
+      return 4;
+    case 'L':
+      return 5;
   }
 }
 
@@ -139,6 +143,10 @@ export function getCategoryLabel(roadClass: RoadClass): string {
       return 'Регіональна дорога';
     case 'T':
       return 'Територіальна дорога';
+    case 'S':
+      return 'Районна дорога';
+    case 'L':
+      return 'Межсельська дорога';
   }
 }
 

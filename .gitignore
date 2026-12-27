@@ -44,6 +44,10 @@ next-env.d.ts
 # local raw road dumps (only compressed public/roads.geojson is tracked)
 /raw_ua_roads.geojson
 /public/raw_ua_roads.geojson
+/raw_roads.geojson
+/public/raw_roads.geojson
+/raw_places.geojson
+/public/raw_places.geojson
 /raw_pois.geojson
 /public/raw_pois.geojson
 /public/11roads.geojson

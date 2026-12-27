@@ -164,7 +164,12 @@ function normalizeRoads(data: unknown): RoadsData | null {
     const ref = typeof props.ref === 'string' && props.ref.trim() ? props.ref.trim() : 'Без номера';
     const roadClassRaw = typeof props.roadClass === 'string' ? props.roadClass.toUpperCase() : '';
     const roadClass: RoadClass | undefined =
-      roadClassRaw === 'M' || roadClassRaw === 'H' || roadClassRaw === 'P' || roadClassRaw === 'T'
+      roadClassRaw === 'M' ||
+      roadClassRaw === 'H' ||
+      roadClassRaw === 'P' ||
+      roadClassRaw === 'T' ||
+      roadClassRaw === 'S' ||
+      roadClassRaw === 'L'
         ? roadClassRaw
         : (getRoadClassFromRef(ref) ?? undefined);
 

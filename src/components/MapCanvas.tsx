@@ -129,6 +129,8 @@ const ROADS_LINE_LAYERS = {
   H: 'roads-line-h',
   P: 'roads-line-p',
   T: 'roads-line-t',
+  S: 'roads-line-s',
+  L: 'roads-line-l',
 } as const;
 const ROADS_MAJOR_LABEL_LAYER = 'roads-label-major';
 const ROADS_REGIONAL_LABEL_LAYER = 'roads-label-regional';
@@ -158,12 +160,19 @@ const ROUTE_OVERLAY_MIN_ZOOM = 6;
 /** Тривалість плавної анімації переміщення маркера авто між GPS-фіксаціями. */
 const DRIVER_MOVE_DURATION_MS = 900;
 
-/** Зуми появи категорій доріг: M/H — завжди, P — з 7.5, T — з 9.5. */
-const ZOOM_P_MIN = 7.5;
-const ZOOM_T_MIN = 9.5;
+/**
+ * Зуми появи категорій доріг: M/H — з 5 до 7, P/T — з 8,
+ * районні S — з 10, межсельські L — з 11.
+ */
+const ZOOM_P_MIN = 8;
+const ZOOM_T_MIN = 8;
+const ZOOM_S_MIN = 10;
+const ZOOM_L_MIN = 11;
 
 /** Усі шари ліній доріг (використовуються для кліків, курсора й підсвічування). */
 const ROAD_LINE_LAYER_IDS = [
+  ROADS_LINE_LAYERS.L,
+  ROADS_LINE_LAYERS.S,
   ROADS_LINE_LAYERS.T,
   ROADS_LINE_LAYERS.P,
   ROADS_LINE_LAYERS.H,
@@ -221,8 +230,17 @@ const EMPTY_DATA: SourceData = { type: 'FeatureCollection', features: [] };
  * Колір лінії залежить від властивості rating:
  * >= 4.0 — зелений, 2.5–3.9 — жовтий, < 2.5 — червоний.
  */
+const ROAD_UNRATED_COLOR = '#64748b';
+
 const ROAD_COLOR_EXPRESSION = [
   'case',
+  // Місцеві дороги без номера (S/L) до першої оцінки водія — нейтральний сірий.
+  [
+    'all',
+    ['in', ['get', 'roadClass'], ['literal', ['S', 'L']]],
+    ['==', ['get', 'ratingsCount'], 0],
+  ],
+  ROAD_UNRATED_COLOR,
   ['>=', ['get', 'rating'], 4],
   COLOR_ROAD_GOOD,
   ['>=', ['get', 'rating'], 2.5],
@@ -372,6 +390,16 @@ function roadClassFilter(roadClass: keyof typeof ROADS_LINE_LAYERS): FilterSpeci
   return ['==', ['get', 'roadClass'], roadClass] as unknown as FilterSpecification;
 }
 
+/** Підпис траси малюємо лише для сегментів із реальним номером (не для місцевих доріг). */
+function hasRoadRefFilter(): FilterSpecification {
+  return [
+    'all',
+    ['has', 'ref'],
+    ['!=', ['get', 'ref'], ''],
+    ['!=', ['get', 'ref'], 'Без номера'],
+  ] as unknown as FilterSpecification;
+}
+
 interface RoadLineLayerStyle {
   id: string;
   roadClass: keyof typeof ROADS_LINE_LAYERS;
@@ -386,11 +414,40 @@ interface RoadLineLayerStyle {
  */
 const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
   {
+    id: ROADS_LINE_LAYERS.L,
+    roadClass: 'L',
+    minzoom: ZOOM_L_MIN,
+    widthStops: [
+      [ZOOM_L_MIN, 2.5],
+      [14, 3.2],
+      [17, 4],
+    ],
+    opacityStops: [
+      [ZOOM_L_MIN, 0],
+      [11.4, 0.95],
+    ],
+  },
+  {
+    id: ROADS_LINE_LAYERS.S,
+    roadClass: 'S',
+    minzoom: ZOOM_S_MIN,
+    widthStops: [
+      [ZOOM_S_MIN, 3],
+      [14, 3.6],
+      [17, 4.5],
+    ],
+    opacityStops: [
+      [ZOOM_S_MIN, 0],
+      [10.4, 0.95],
+    ],
+  },
+  {
     id: ROADS_LINE_LAYERS.T,
     roadClass: 'T',
     minzoom: ZOOM_T_MIN,
     widthStops: [
       [ZOOM_T_MIN, 0.4],
+      [8.6, 2.4],
       [10.3, 3.2],
       [11, 4],
       [14, 5.5],
@@ -398,7 +455,7 @@ const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
     ],
     opacityStops: [
       [ZOOM_T_MIN, 0],
-      [10.2, 0.95],
+      [8.3, 0.95],
     ],
   },
   {
@@ -407,14 +464,14 @@ const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
     minzoom: ZOOM_P_MIN,
     widthStops: [
       [ZOOM_P_MIN, 0.4],
-      [8.2, 2.4],
+      [8.4, 2.4],
       [9, 3],
       [12, 4.2],
       [16, 5],
     ],
     opacityStops: [
       [ZOOM_P_MIN, 0],
-      [8.1, 0.95],
+      [8.3, 0.95],
     ],
   },
   {
@@ -453,7 +510,7 @@ interface RoadLabelLayerStyle {
 const ROAD_LABEL_STYLES: ReadonlyArray<RoadLabelLayerStyle> = [
   {
     id: ROADS_LOCAL_LABEL_LAYER,
-    filter: roadClassFilter('T'),
+    filter: ['all', roadClassFilter('T'), hasRoadRefFilter()] as unknown as FilterSpecification,
     minzoom: ZOOM_T_MIN,
     symbolSpacing: 320,
     sizeStops: [
@@ -465,7 +522,7 @@ const ROAD_LABEL_STYLES: ReadonlyArray<RoadLabelLayerStyle> = [
   },
   {
     id: ROADS_REGIONAL_LABEL_LAYER,
-    filter: roadClassFilter('P'),
+    filter: ['all', roadClassFilter('P'), hasRoadRefFilter()] as unknown as FilterSpecification,
     minzoom: ZOOM_P_MIN,
     symbolSpacing: 380,
     sizeStops: [
@@ -478,11 +535,15 @@ const ROAD_LABEL_STYLES: ReadonlyArray<RoadLabelLayerStyle> = [
   {
     id: ROADS_MAJOR_LABEL_LAYER,
     filter: [
-      'any',
-      ['==', ['get', 'roadClass'], 'M'],
-      ['==', ['get', 'roadClass'], 'H'],
+      'all',
+      [
+        'any',
+        ['==', ['get', 'roadClass'], 'M'],
+        ['==', ['get', 'roadClass'], 'H'],
+      ],
+      hasRoadRefFilter(),
     ] as unknown as FilterSpecification,
-    minzoom: 5.5,
+    minzoom: 5,
     symbolSpacing: 440,
     sizeStops: [
       [5.5, 11],
