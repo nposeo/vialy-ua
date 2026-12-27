@@ -103,8 +103,11 @@ export const REPORT_TAGS = [
 /** Тег автоматичного звіту режиму «Детектор ям» (етап 11). */
 export const AUTO_DETECTOR_TAG = 'Ями (авто-детектор)' as const;
 
-/** Усі теги, які можуть зберігатися у road_reports (ручні + авто-детектор). */
-export const ALL_REPORT_TAGS = [...REPORT_TAGS, AUTO_DETECTOR_TAG] as const;
+/** Тег пакетної оцінки цілого відрізка дороги (етап 15). */
+export const PAINT_REPORT_TAG = 'Оцінка відрізка' as const;
+
+/** Усі теги, які можуть зберігатися у road_reports (ручні + авто + відрізок). */
+export const ALL_REPORT_TAGS = [...REPORT_TAGS, AUTO_DETECTOR_TAG, PAINT_REPORT_TAG] as const;
 
 export type ReportTag = (typeof ALL_REPORT_TAGS)[number];
 

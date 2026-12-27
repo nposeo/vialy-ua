@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { LineString } from 'geojson';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
 import DriveModeModal from '@/components/DriveModeModal';
@@ -8,6 +9,7 @@ import InstallPwaBanner from '@/components/InstallPwaBanner';
 import LeaderboardModal from '@/components/LeaderboardModal';
 import MapCanvas from '@/components/MapCanvas';
 import MapLegend from '@/components/MapLegend';
+import PaintRoadMode from '@/components/PaintRoadMode';
 import RoadDrawer from '@/components/RoadDrawer';
 import SearchPanel from '@/components/SearchPanel';
 import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
@@ -27,6 +29,15 @@ import {
 import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
 import type { PublishDriveSessionResult } from '@/services/driveModeService';
 import type { DriverFix } from '@/services/navigationService';
+import {
+  DEFAULT_PAINT_STATUS_ID,
+  fetchPaintRouteGeometry,
+  findPaintSegmentsAlongRoute,
+  getPaintStatus,
+  submitRoadPaint,
+  type PaintSelectionMode,
+  type PaintStatusId,
+} from '@/services/roadPaintService';
 import {
   buildRouteAlternatives,
   pickBestRoute,
@@ -234,6 +245,22 @@ export default function HomeClient() {
   );
   const [profile, setProfile] = useState<DriverProfile | null>(null);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+
+  // Етап 15: режим «Оцінити відрізок» (пакетна оцінка цілої ділянки дороги).
+  const [paintActive, setPaintActive] = useState(false);
+  const [paintSelectionMode, setPaintSelectionMode] =
+    useState<PaintSelectionMode>('route');
+  const [paintStatusId, setPaintStatusId] = useState<PaintStatusId>(DEFAULT_PAINT_STATUS_ID);
+  const [paintSelectedIds, setPaintSelectedIds] = useState<string[]>([]);
+  const [paintRoutePoint, setPaintRoutePoint] = useState<MapPoint | null>(null);
+  const [paintRouteGeometry, setPaintRouteGeometry] = useState<LineString | null>(null);
+  const [paintIsRouting, setPaintIsRouting] = useState(false);
+  const [paintIsSaving, setPaintIsSaving] = useState(false);
+  const [paintError, setPaintError] = useState<string | null>(null);
+  const [paintNotice, setPaintNotice] = useState<string | null>(null);
+  const paintRequestTokenRef = useRef(0);
+  const paintNoticeTimerRef = useRef<number | null>(null);
+  const paintStatus = useMemo(() => getPaintStatus(paintStatusId), [paintStatusId]);
 
   // Актуальні оцінки з бази перекривають демонстраційні з roads.geojson,
   // а оцінки, надіслані в цій сесії, мають найвищий пріоритет.
@@ -770,6 +797,173 @@ export default function HomeClient() {
     setLeaderboardOpen(false);
   }, []);
 
+  // Етап 15: скидання виділення й скасування незавершеного запиту маршруту.
+  const resetPaintSelection = useCallback(() => {
+    paintRequestTokenRef.current += 1;
+    setPaintSelectedIds([]);
+    setPaintRoutePoint(null);
+    setPaintRouteGeometry(null);
+    setPaintError(null);
+    setPaintIsRouting(false);
+  }, []);
+
+  const handlePaintActivate = useCallback(() => {
+    setPaintActive(true);
+    setPaintSelectionMode('route');
+    setSelectedRoadId(null);
+    syncRoadUrl(null);
+    setPaintError(null);
+    resetPaintSelection();
+  }, [resetPaintSelection]);
+
+  const handlePaintCancel = useCallback(() => {
+    paintRequestTokenRef.current += 1;
+    setPaintActive(false);
+    setPaintSelectedIds([]);
+    setPaintRoutePoint(null);
+    setPaintRouteGeometry(null);
+    setPaintError(null);
+    setPaintIsRouting(false);
+    setPaintIsSaving(false);
+  }, []);
+
+  const handlePaintSelectionModeChange = useCallback((nextMode: PaintSelectionMode) => {
+    paintRequestTokenRef.current += 1;
+    setPaintSelectionMode(nextMode);
+    setPaintRoutePoint(null);
+    setPaintRouteGeometry(null);
+    setPaintIsRouting(false);
+    setPaintError(null);
+  }, []);
+
+  const handlePaintRoutePoint = useCallback(
+    async (point: MapPoint) => {
+      if (!paintActive || paintSelectionMode !== 'route' || paintIsRouting) return;
+
+      if (!paintRoutePoint) {
+        setPaintRoutePoint(point);
+        setPaintError(null);
+        return;
+      }
+
+      const start = paintRoutePoint;
+      if (Math.abs(start.lat - point.lat) < 1e-6 && Math.abs(start.lng - point.lng) < 1e-6) {
+        setPaintError('Початок і кінець ділянки збігаються. Виберіть іншу точку Б.');
+        return;
+      }
+
+      const token = ++paintRequestTokenRef.current;
+      setPaintIsRouting(true);
+      setPaintError(null);
+      setPaintRoutePoint(null);
+
+      try {
+        const geometry = await fetchPaintRouteGeometry(start, point);
+        if (token !== paintRequestTokenRef.current) return;
+
+        setPaintRouteGeometry(geometry);
+        const found = findPaintSegmentsAlongRoute(geometry, roads?.features ?? []);
+        if (found.length === 0) {
+          setPaintError('Поруч із цим маршрутом не знайдено ділянок у базі. Спробуйте інші точки.');
+          return;
+        }
+        setPaintSelectedIds((previous) => Array.from(new Set([...previous, ...found])));
+      } catch (cause) {
+        if (token !== paintRequestTokenRef.current) return;
+        setPaintError(
+          cause instanceof Error
+            ? cause.message
+            : 'Не вдалося побудувати маршрут. Спробуйте ще раз.',
+        );
+      } finally {
+        if (token === paintRequestTokenRef.current) setPaintIsRouting(false);
+      }
+    },
+    [paintActive, paintSelectionMode, paintIsRouting, paintRoutePoint, roads],
+  );
+
+  const handlePaintBrushPick = useCallback((roadIds: string[]) => {
+    if (roadIds.length === 0) return;
+    setPaintSelectedIds((previous) => {
+      const next = new Set(previous);
+      let changed = false;
+      for (const id of roadIds) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? Array.from(next) : previous;
+    });
+  }, []);
+
+  const handlePaintSave = useCallback(async () => {
+    if (paintSelectedIds.length === 0 || paintIsSaving) return;
+    const currentDeviceId = deviceId ?? getOrCreateDeviceId();
+    setPaintIsSaving(true);
+    setPaintError(null);
+
+    try {
+      const result = await submitRoadPaint({
+        roadIds: paintSelectedIds,
+        rating: paintStatus.rating,
+        deviceId: currentDeviceId,
+      });
+
+      if (result.segments.length > 0) {
+        setLocalRatings((previous) => {
+          const next = new Map(previous);
+          for (const segment of result.segments) {
+            next.set(segment.roadId, {
+              roadId: segment.roadId,
+              rating: segment.rating,
+              reportsCount: segment.reportsCount,
+            });
+          }
+          return next;
+        });
+      }
+      if (result.driver) setProfile(result.driver);
+
+      paintRequestTokenRef.current += 1;
+      setPaintActive(false);
+      setPaintSelectedIds([]);
+      setPaintRoutePoint(null);
+      setPaintRouteGeometry(null);
+      setPaintIsRouting(false);
+      setPaintError(null);
+      setPaintNotice(
+        result.pointsAwarded > 0
+          ? `Оцінку збережено для ${result.segments.length} ділянок. +${result.pointsAwarded} балів!`
+          : `Оцінку збережено для ${result.segments.length} ділянок.`,
+      );
+      if (paintNoticeTimerRef.current !== null) {
+        window.clearTimeout(paintNoticeTimerRef.current);
+      }
+      paintNoticeTimerRef.current = window.setTimeout(() => {
+        paintNoticeTimerRef.current = null;
+        setPaintNotice(null);
+      }, 4500);
+    } catch (cause) {
+      setPaintError(
+        cause instanceof Error
+          ? cause.message
+          : 'Не вдалося зберегти оцінку. Спробуйте ще раз.',
+      );
+    } finally {
+      setPaintIsSaving(false);
+    }
+  }, [paintSelectedIds, paintIsSaving, paintStatus.rating, deviceId]);
+
+  useEffect(() => {
+    return () => {
+      if (paintNoticeTimerRef.current !== null) {
+        window.clearTimeout(paintNoticeTimerRef.current);
+        paintNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
   return (
     <main
       className="relative h-screen w-screen overflow-hidden bg-slate-200 supports-[height:100dvh]:h-[100dvh]"
@@ -794,6 +988,15 @@ export default function HomeClient() {
         onFlagRoadEvent={handleFlagRoadEvent}
         onMapCenterChange={setMapCenter}
         onDriverFixChange={handleDriverFixChange}
+        paintActive={paintActive}
+        paintSelectionMode={paintSelectionMode}
+        paintColor={paintStatus.color}
+        paintSelectedIds={paintSelectedIds}
+        paintRouteGeometry={paintRouteGeometry}
+        onPaintRoutePoint={(point) => {
+          void handlePaintRoutePoint(point);
+        }}
+        onPaintBrushPick={handlePaintBrushPick}
         onRoadsLoaded={handleRoadsLoaded}
         onRoadsError={handleRoadsError}
         onCamerasLoaded={handleCamerasLoaded}
@@ -801,6 +1004,7 @@ export default function HomeClient() {
         onBackgroundClick={handleBackgroundClick}
       />
 
+      {!paintActive && (
       <SearchPanel
         origin={effectiveOrigin}
         destination={destination}
@@ -822,20 +1026,23 @@ export default function HomeClient() {
         onOpenLeaderboard={handleOpenLeaderboard}
         onShowPoiOnMap={handleShowPoiOnMap}
       />
+      )}
 
-      <div
-        className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${
-          selectedRoad ? 'hidden md:block' : ''
-        }`}
-      >
-        <MapLegend
-          showRoutes={routes.length > 0}
-          showCameras={showCameras}
-          onToggleCameras={setShowCameras}
-          ratingsWarning={ratingsError}
-          onRetryRatings={supabaseStatus.configured ? handleRetryRatings : undefined}
-        />
-      </div>
+      {!paintActive && (
+        <div
+          className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${
+            selectedRoad ? 'hidden md:block' : ''
+          }`}
+        >
+          <MapLegend
+            showRoutes={routes.length > 0}
+            showCameras={showCameras}
+            onToggleCameras={setShowCameras}
+            ratingsWarning={ratingsError}
+            onRetryRatings={supabaseStatus.configured ? handleRetryRatings : undefined}
+          />
+        </div>
+      )}
 
       {!roads && !roadsError && (
         <div
@@ -857,7 +1064,7 @@ export default function HomeClient() {
         </div>
       )}
 
-      {selectedRoad && (
+      {selectedRoad && !paintActive && (
         <RoadDrawer
           key={selectedRoad.properties.id}
           road={selectedRoad}
@@ -879,13 +1086,46 @@ export default function HomeClient() {
         />
       )}
 
-      <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
-      <DriveModeModal
-        roads={roads?.features ?? []}
-        mapCenter={mapCenter}
-        deviceId={deviceId}
-        onPublished={handleDriveSessionPublished}
+      {!paintActive && (
+        <>
+          <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
+          <DriveModeModal
+            roads={roads?.features ?? []}
+            mapCenter={mapCenter}
+            deviceId={deviceId}
+            onPublished={handleDriveSessionPublished}
+          />
+        </>
+      )}
+
+      <PaintRoadMode
+        active={paintActive}
+        onActivate={handlePaintActivate}
+        onCancel={handlePaintCancel}
+        selectionMode={paintSelectionMode}
+        onSelectionModeChange={handlePaintSelectionModeChange}
+        statusId={paintStatusId}
+        onStatusChange={setPaintStatusId}
+        selectedCount={paintSelectedIds.length}
+        routePointCount={paintRoutePoint ? 1 : 0}
+        isRouting={paintIsRouting}
+        isSaving={paintIsSaving}
+        error={paintError}
+        onClear={resetPaintSelection}
+        onSave={() => {
+          void handlePaintSave();
+        }}
       />
+
+      {paintNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute left-1/2 top-4 z-50 -translate-x-1/2 rounded-full border border-emerald-200 bg-white/95 px-4 py-2 text-xs font-bold text-emerald-700 shadow-[0_14px_34px_-12px_rgba(5,150,105,0.55)] backdrop-blur-md md:text-sm"
+        >
+          {paintNotice}
+        </div>
+      )}
 
       <InstallPwaBanner onVisibilityChange={setInstallBannerVisible} />
       <ServiceWorkerRegistrar />

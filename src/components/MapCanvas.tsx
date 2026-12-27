@@ -11,6 +11,7 @@ import type {
   Popup,
 } from 'maplibre-gl';
 import { circle } from '@turf/turf';
+import type { LineString } from 'geojson';
 import { Crosshair, Navigation, Volume2, VolumeX, X } from 'lucide-react';
 import type { CamerasData } from '@/types/camera';
 import { POI_TYPE_META, formatPoiMarkerLabel } from '@/lib/pois';
@@ -43,6 +44,10 @@ import {
   type RouteQualitySegment,
   type ScreenWakeLockSentinelLike,
 } from '@/services/navigationService';
+import {
+  collectPaintIdsFromFeatures,
+  type PaintSelectionMode,
+} from '@/services/roadPaintService';
 import {
   getRoadEventTypeMeta,
   isRoadEventActive,
@@ -88,6 +93,16 @@ interface MapCanvasProps {
   onMapCenterChange?: (center: MapPoint) => void;
   /** Повідомляє батьківському компоненту про нову GPS-фіксацію («Моє місцезнаходження»). */
   onDriverFixChange?: (fix: DriverFix | null) => void;
+  /** Етап 15: режим «Оцінити відрізок» активний. */
+  paintActive?: boolean;
+  paintSelectionMode?: PaintSelectionMode;
+  /** Колір передпрогляду виділених ділянок. */
+  paintColor?: string;
+  paintSelectedIds?: readonly string[];
+  /** Геометрія дороги між точками А і Б для передпрогляду. */
+  paintRouteGeometry?: LineString | null;
+  onPaintRoutePoint?: (point: MapPoint) => void;
+  onPaintBrushPick?: (roadIds: string[]) => void;
   onRoadsLoaded: (data: RoadsData) => void;
   onRoadsError: (message: string) => void;
   onCamerasLoaded: (data: unknown) => void;
@@ -102,6 +117,8 @@ const CAMERAS_SOURCE = 'cameras';
 const ROUTE_CAMERAS_SOURCE = 'route-cameras';
 const ROUTE_POIS_SOURCE = 'route-pois';
 const DRIVER_SOURCE = 'driver';
+const PAINT_PREVIEW_SOURCE = 'paint-preview';
+const PAINT_ROUTE_SOURCE = 'paint-route';
 
 const ROADS_GLOW_LAYER = 'roads-selected-glow';
 const ROADS_LINE_LAYERS = {
@@ -117,6 +134,9 @@ const ROUTES_INACTIVE_LAYER = 'routes-inactive';
 const ROUTE_PASSED_LAYER = 'route-passed';
 const ROUTE_QUALITY_CASING_LAYER = 'route-quality-casing';
 const ROUTE_MAIN_CORE_LAYER = 'route-main-core';
+const PAINT_ROUTE_LAYER = 'paint-route-line';
+const PAINT_PREVIEW_CASING_LAYER = 'paint-preview-casing';
+const PAINT_PREVIEW_LINE_LAYER = 'paint-preview-line';
 const CAMERAS_CLUSTER_LAYER = 'cameras-clusters';
 const CAMERAS_CLUSTER_COUNT_LAYER = 'cameras-cluster-count';
 const CAMERAS_POINTS_LAYER = 'cameras-points';
@@ -524,6 +544,8 @@ function addBaseLayers(map: MapLibreMap): void {
   map.addSource(ROUTE_CAMERAS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ROUTE_POIS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(DRIVER_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(PAINT_PREVIEW_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(PAINT_ROUTE_SOURCE, { type: 'geojson', data: EMPTY_DATA });
 
   const roadLayers: LayerSpecification[] = [
     {
@@ -629,6 +651,42 @@ function addBaseLayers(map: MapLibreMap): void {
       paint: {
         'line-color': '#0ea5e9',
         'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 8, 16, 10],
+        'line-opacity': 1,
+      },
+    },
+    {
+      // Етап 15: тонка пунктирна лінія маршруту між точками А і Б.
+      id: PAINT_ROUTE_LAYER,
+      type: 'line',
+      source: PAINT_ROUTE_SOURCE,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#2563eb',
+        'line-width': 3,
+        'line-dasharray': [1.6, 1.4],
+        'line-opacity': 0.85,
+      },
+    },
+    {
+      // Біла кайма передпрогляду, щоб колір статусу читався на будь-якій підкладці.
+      id: PAINT_PREVIEW_CASING_LAYER,
+      type: 'line',
+      source: PAINT_PREVIEW_SOURCE,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#ffffff',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 8, 12, 13, 16, 16],
+        'line-opacity': 0.95,
+      },
+    },
+    {
+      id: PAINT_PREVIEW_LINE_LAYER,
+      type: 'line',
+      source: PAINT_PREVIEW_SOURCE,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'] as unknown as ExpressionSpecification,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 5, 12, 8.5, 16, 11],
         'line-opacity': 1,
       },
     },
@@ -797,6 +855,44 @@ function applyRoutesData(
 /** Оновлює кольорові сегменти активного маршруту (якість покриття + пройдений шлях). */
 function applyRouteQualityData(map: MapLibreMap, data: RouteDisplayCollection): void {
   void getGeoJsonSource(map, ROUTE_QUALITY_SOURCE)?.setData(data as unknown as SourceData);
+}
+
+/** Етап 15: передпрогляд виділених ділянок і лінії маршруту А→Б. */
+function applyPaintPreviewData(
+  map: MapLibreMap,
+  roads: ReadonlyArray<{
+    id: string;
+    color: string;
+    coordinates: LngLatTuple[];
+  }>,
+  routeGeometry: LineString | null,
+): void {
+  const previewData = {
+    type: 'FeatureCollection',
+    features: roads.map((road) => ({
+      type: 'Feature',
+      id: road.id,
+      properties: { id: road.id, color: road.color },
+      geometry: { type: 'LineString', coordinates: road.coordinates },
+    })),
+  };
+  void getGeoJsonSource(map, PAINT_PREVIEW_SOURCE)?.setData(
+    previewData as unknown as SourceData,
+  );
+
+  const routeData = routeGeometry
+    ? {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: routeGeometry,
+          },
+        ],
+      }
+    : { type: 'FeatureCollection', features: [] };
+  void getGeoJsonSource(map, PAINT_ROUTE_SOURCE)?.setData(routeData as unknown as SourceData);
 }
 
 /** Оновлює нативне GeoJSON-джерело POI лише для активного (обраного) маршруту. */
@@ -1332,6 +1428,13 @@ export default function MapCanvas({
   onFlagRoadEvent,
   onMapCenterChange,
   onDriverFixChange,
+  paintActive = false,
+  paintSelectionMode = 'route',
+  paintColor = '#22c55e',
+  paintSelectedIds = [],
+  paintRouteGeometry = null,
+  onPaintRoutePoint,
+  onPaintBrushPick,
   onRoadsLoaded,
   onRoadsError,
   onCamerasLoaded,
@@ -1424,6 +1527,37 @@ export default function MapCanvas({
     [selectedRoute, routeQualitySegments, splitProgressKm],
   );
 
+  // Етап 15: передпрогляд виділених у режимі «Оцінити відрізок» ділянок.
+  const paintPreviewSegments = useMemo<
+    Array<{ id: string; color: string; coordinates: LngLatTuple[] }>
+  >(() => {
+    if (!paintActive || paintSelectedIds.length === 0 || !roads) return [];
+    const wanted = new Set(paintSelectedIds);
+    const segments: Array<{ id: string; color: string; coordinates: LngLatTuple[] }> = [];
+    for (const feature of roads.features) {
+      const id = feature.properties.id;
+      if (!wanted.has(id)) continue;
+      const coordinates = feature.geometry?.coordinates;
+      if (!Array.isArray(coordinates) || coordinates.length < 2) continue;
+      segments.push({
+        id,
+        color: paintColor,
+        coordinates: coordinates as LngLatTuple[],
+      });
+    }
+    return segments;
+  }, [paintActive, paintSelectedIds, paintColor, roads]);
+
+  // Останні дані передпрогляду для обробника load (він створюється один раз).
+  const paintPreviewSegmentsRef = useRef(paintPreviewSegments);
+  useEffect(() => {
+    paintPreviewSegmentsRef.current = paintPreviewSegments;
+  }, [paintPreviewSegments]);
+  const paintRouteGeometryRef = useRef(paintRouteGeometry);
+  useEffect(() => {
+    paintRouteGeometryRef.current = paintRouteGeometry;
+  }, [paintRouteGeometry]);
+
   useEffect(() => {
     hazardsRef.current = routeHazards;
   }, [routeHazards]);
@@ -1450,6 +1584,10 @@ export default function MapCanvas({
     onFlagRoadEvent,
     onMapCenterChange,
     onDriverFixChange,
+    paintActive,
+    paintSelectionMode,
+    onPaintRoutePoint,
+    onPaintBrushPick,
     onRoadsLoaded,
     onRoadsError,
     onCamerasLoaded,
@@ -1476,6 +1614,10 @@ export default function MapCanvas({
       onFlagRoadEvent,
       onMapCenterChange,
       onDriverFixChange,
+      paintActive,
+      paintSelectionMode,
+      onPaintRoutePoint,
+      onPaintBrushPick,
       onRoadsLoaded,
       onRoadsError,
       onCamerasLoaded,
@@ -2044,6 +2186,13 @@ export default function MapCanvas({
         applyRoutesData(map, current.routes, current.selectedRouteId);
         applyRoutePoisData(map, current.routes, current.selectedRouteId);
         applyRouteQualityData(map, current.routeDisplayData);
+        applyPaintPreviewData(
+          map,
+          current.paintActive
+            ? paintPreviewSegmentsRef.current
+            : [],
+          current.paintActive ? paintRouteGeometryRef.current : null,
+        );
         applyRoadSelection(map, current.selectedRoadId);
         applyCamerasData(map, current.cameras);
         applyHighlightedCameras(map, current.cameras, current.highlightedCameraIds);
@@ -2109,10 +2258,117 @@ export default function MapCanvas({
         }
       });
 
+      // Етап 15: вибір точок А→Б у режимі «Оцінити відрізок».
+      map.on('click', (event) => {
+        const current = latestRef.current;
+        if (!current.paintActive || current.paintSelectionMode !== 'route') return;
+        current.onPaintRoutePoint?.({
+          lng: event.lngLat.lng,
+          lat: event.lngLat.lat,
+        });
+      });
+
+      // Етап 15: режим «Провести пальцем» — під час затискання палець/мишка
+      // малює поверх дороги, а панорамування карти тимчасово вимикається.
+      const canvas = map.getCanvas();
+      const canvasContainer = map.getCanvasContainer();
+      let brushing = false;
+      let lastBrushSampleAt = 0;
+
+      const sampleBrush = (clientX: number, clientY: number, force: boolean): void => {
+        const current = latestRef.current;
+        if (!brushing || !current.paintActive || current.paintSelectionMode !== 'brush') {
+          return;
+        }
+        const now = performance.now();
+        if (!force && now - lastBrushSampleAt < 32) return;
+        lastBrushSampleAt = now;
+
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const pad = 12;
+        const hits = map.queryRenderedFeatures(
+          [
+            [x - pad, y - pad],
+            [x + pad, y + pad],
+          ],
+          { layers: [...ROAD_LINE_LAYER_IDS] },
+        );
+        const roadIds = collectPaintIdsFromFeatures(hits);
+        if (roadIds.length > 0) current.onPaintBrushPick?.(roadIds);
+      };
+
+      const startBrush = (clientX: number, clientY: number): void => {
+        const current = latestRef.current;
+        if (!current.paintActive || current.paintSelectionMode !== 'brush') return;
+        if (brushing) return;
+        brushing = true;
+        map.dragPan.disable();
+        sampleBrush(clientX, clientY, true);
+      };
+
+      const stopBrush = (): void => {
+        if (!brushing) return;
+        brushing = false;
+        map.dragPan.enable();
+      };
+
+      const handleMouseDown = (event: MouseEvent): void => {
+        if (event.button !== 0) return;
+        startBrush(event.clientX, event.clientY);
+      };
+      const handleMouseMove = (event: MouseEvent): void => {
+        if (brushing) sampleBrush(event.clientX, event.clientY, false);
+      };
+      const handleMouseUp = (): void => stopBrush();
+      const handleTouchStart = (event: TouchEvent): void => {
+        const touch = event.touches[0];
+        if (!touch) return;
+        const current = latestRef.current;
+        if (!current.paintActive || current.paintSelectionMode !== 'brush') return;
+        event.preventDefault();
+        startBrush(touch.clientX, touch.clientY);
+      };
+      const handleTouchMove = (event: TouchEvent): void => {
+        if (!brushing) return;
+        event.preventDefault();
+        const touch = event.touches[0];
+        if (touch) sampleBrush(touch.clientX, touch.clientY, false);
+      };
+      const handleTouchEnd = (): void => stopBrush();
+      const handleWindowBlur = (): void => stopBrush();
+
+      canvas.addEventListener('mousedown', handleMouseDown);
+      canvas.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', handleMouseUp);
+      window.addEventListener('blur', handleWindowBlur);
+      canvasContainer.addEventListener('touchstart', handleTouchStart, { passive: false });
+      canvasContainer.addEventListener('touchmove', handleTouchMove, { passive: false });
+      canvasContainer.addEventListener('touchend', handleTouchEnd);
+      canvasContainer.addEventListener('touchcancel', handleTouchEnd);
+
+      const removeBrushListeners = (): void => {
+        if (brushing) {
+          brushing = false;
+          map.dragPan.enable();
+        }
+        canvas.removeEventListener('mousedown', handleMouseDown);
+        canvas.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+        window.removeEventListener('blur', handleWindowBlur);
+        canvasContainer.removeEventListener('touchstart', handleTouchStart);
+        canvasContainer.removeEventListener('touchmove', handleTouchMove);
+        canvasContainer.removeEventListener('touchend', handleTouchEnd);
+        canvasContainer.removeEventListener('touchcancel', handleTouchEnd);
+      };
+      map.once('remove', removeBrushListeners);
+
       // Клік по будь-якій видимій трасі (або її підпису): знаходимо актуальний
       // запис у стані застосунку та відкриваємо картку ділянки.
       for (const layerId of ROAD_CLICK_LAYER_IDS) {
         map.on('click', layerId, (event) => {
+          if (latestRef.current.paintActive) return;
           const poiLayers = ROUTE_POI_LAYERS.filter((id) => map.getLayer(id));
           if (
             poiLayers.length > 0 &&
@@ -2157,6 +2413,7 @@ export default function MapCanvas({
 
       // Клік по кластеру камер — наближаємо карту до рівня, де кластер розпадається.
       map.on('click', CAMERAS_CLUSTER_LAYER, (event) => {
+        if (latestRef.current.paintActive) return;
         const feature = event.features?.[0];
         const clusterId = feature?.properties?.cluster_id;
         if (clusterId === undefined || clusterId === null) return;
@@ -2197,15 +2454,18 @@ export default function MapCanvas({
       };
 
       map.on('click', CAMERAS_POINTS_LAYER, (event) => {
+        if (latestRef.current.paintActive) return;
         showCameraPopup(event.features?.[0], [event.lngLat.lng, event.lngLat.lat]);
       });
 
       map.on('click', ROUTE_CAMERAS_LAYER, (event) => {
+        if (latestRef.current.paintActive) return;
         showCameraPopup(event.features?.[0], [event.lngLat.lng, event.lngLat.lat]);
       });
 
       // Клік по нативному маркеру POI відкриває попап із назвою та кілометром.
       map.on('click', ROUTE_POIS_LAYER, (event) => {
+        if (latestRef.current.paintActive) return;
         const feature = event.features?.[0];
         const featureId = feature?.properties?.id ?? feature?.id;
         if (featureId === undefined || featureId === null) return;
@@ -2218,6 +2478,7 @@ export default function MapCanvas({
       // Клік по порожньому місцю карти закриває картку ділянки.
       map.on('click', (event) => {
         if (!layersReadyRef.current) return;
+        if (latestRef.current.paintActive) return;
         const roadHits = map.queryRenderedFeatures(event.point, {
           layers: [...ROAD_CLICK_LAYER_IDS],
         });
@@ -2332,6 +2593,29 @@ export default function MapCanvas({
     if (!map || !layersReadyRef.current) return;
     applyRouteQualityData(map, routeDisplayData);
   }, [routeDisplayData]);
+
+  // Етап 15: оновлення передпрогляду виділених ділянок і лінії маршруту А→Б.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current) return;
+    applyPaintPreviewData(
+      map,
+      paintActive ? paintPreviewSegments : [],
+      paintActive ? paintRouteGeometry : null,
+    );
+  }, [paintActive, paintPreviewSegments, paintRouteGeometry]);
+
+  // Етап 15: курсор і повернення звичайного панорамування після виходу з режиму.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!paintActive || paintSelectionMode !== 'brush') {
+      map.dragPan.enable();
+    }
+    if (map.getCanvas()) {
+      map.getCanvas().style.cursor = paintActive ? 'crosshair' : '';
+    }
+  }, [paintActive, paintSelectionMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -2493,7 +2777,7 @@ export default function MapCanvas({
       />
 
       <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex flex-col items-center gap-2 px-3 md:top-4">
-        {navMode !== 'off' && navAlert && (
+        {!paintActive && navMode !== 'off' && navAlert && (
           <div
             role="alert"
             aria-live="assertive"
@@ -2518,6 +2802,7 @@ export default function MapCanvas({
         )}
       </div>
 
+      {!paintActive && (
       <div className="pointer-events-none absolute right-3 bottom-60 z-30 flex flex-col items-end gap-2 md:right-4 md:bottom-64">
         {gpsError && (
           <div
@@ -2601,6 +2886,7 @@ export default function MapCanvas({
           <span className="hidden sm:inline">{locationButtonLabel}</span>
         </button>
       </div>
+      )}
     </div>
   );
 }

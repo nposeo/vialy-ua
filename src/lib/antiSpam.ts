@@ -10,6 +10,8 @@ export const REPORT_RATE_LIMIT = 5;
 export const EVENT_RATE_LIMIT = 3;
 /** Максимум звітів режиму «Детектор ям» з одного клієнта за вікно. */
 export const DRIVE_SESSION_RATE_LIMIT = 5;
+/** Максимум пакетних оцінок відрізка дороги з одного клієнта за вікно. */
+export const ROAD_PAINT_RATE_LIMIT = 6;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
