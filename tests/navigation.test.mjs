@@ -239,8 +239,8 @@ test('navigationService: кольори й категорії якості по�
   assert.equal(getRouteQualityColor(3.1), '#eab308');
   assert.equal(getRouteQualityColor(2.1), '#ef4444');
   assert.equal(getRouteQualityColor(null), '#2563eb');
-  assert.equal(ROUTE_PASSED_COLOR, '#94a3b8');
-  assert.equal(ROUTE_PASSED_OPACITY, 0.45);
+  assert.equal(ROUTE_PASSED_COLOR, '#64748b');
+  assert.equal(ROUTE_PASSED_OPACITY, 0.4);
 });
 
 test('navigationService: buildRouteQualitySegments фарбує маршрут за рейтингом трас під ним', () => {

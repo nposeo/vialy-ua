@@ -365,8 +365,8 @@ export const ROUTE_QUALITY_COLORS: Record<RouteQualityTier, string> = {
 };
 
 /** Пройдена частина маршруту під час навігації: приглушений сірий. */
-export const ROUTE_PASSED_COLOR = '#94a3b8';
-export const ROUTE_PASSED_OPACITY = 0.45;
+export const ROUTE_PASSED_COLOR = '#64748b';
+export const ROUTE_PASSED_OPACITY = 0.4;
 
 /** Пороги категорій покриття: >= 4.0 — добре, 2.5–3.9 — задовільно, < 2.5 — погано. */
 export const ROUTE_GOOD_RATING_MIN = 4;
@@ -739,7 +739,7 @@ function sliceRouteLine(
 
 /**
  * Готує GeoJSON для шару активного маршруту. Якщо передано `progressKm`,
- * пройдена частина стає приглушено-сірою (`#94a3b8`, opacity 0.45),
+ * пройдена частина стає приглушено-сірою (`#64748b`, opacity 0.4),
  * а попереду лишаються яскраві кольори якості покриття.
  */
 export function splitRouteSegmentsAtProgress(

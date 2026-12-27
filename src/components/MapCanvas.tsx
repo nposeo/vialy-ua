@@ -114,8 +114,9 @@ const ROADS_MAJOR_LABEL_LAYER = 'roads-label-major';
 const ROADS_REGIONAL_LABEL_LAYER = 'roads-label-regional';
 const ROADS_LOCAL_LABEL_LAYER = 'roads-label-local';
 const ROUTES_INACTIVE_LAYER = 'routes-inactive';
-const ROUTES_CASING_LAYER = 'routes-selected-casing';
-const ROUTES_ACTIVE_LAYER = 'routes-selected';
+const ROUTE_PASSED_LAYER = 'route-passed';
+const ROUTE_QUALITY_CASING_LAYER = 'route-quality-casing';
+const ROUTE_MAIN_CORE_LAYER = 'route-main-core';
 const CAMERAS_CLUSTER_LAYER = 'cameras-clusters';
 const CAMERAS_CLUSTER_COUNT_LAYER = 'cameras-cluster-count';
 const CAMERAS_POINTS_LAYER = 'cameras-points';
@@ -593,27 +594,42 @@ function addBaseLayers(map: MapLibreMap): void {
       },
     },
     {
-      id: ROUTES_CASING_LAYER,
+      // Пройдений шлях: лише один приглушений сірий шар, без яскравої кайми.
+      id: ROUTE_PASSED_LAYER,
       type: 'line',
-      source: ROUTES_SOURCE,
-      filter: ['==', ['get', 'selected'], true],
+      source: ROUTE_QUALITY_SOURCE,
+      filter: ['==', ['get', 'passed'], true],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#ffffff',
-        'line-width': 9,
-        'line-opacity': 0.95,
-        'line-blur': 0.5,
+        'line-color': '#64748b',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 8, 16, 10],
+        'line-opacity': 0.4,
       },
     },
     {
-      id: ROUTES_ACTIVE_LAYER,
+      // Кольорова кайма якості покриття по боках майбутнього маршруту (стиль Waze).
+      id: ROUTE_QUALITY_CASING_LAYER,
       type: 'line',
       source: ROUTE_QUALITY_SOURCE,
+      filter: ['==', ['get', 'passed'], false],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'] as unknown as ExpressionSpecification,
-        'line-width': 5.5,
-        'line-opacity': ['get', 'opacity'] as unknown as ExpressionSpecification,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 8, 12, 14, 16, 18],
+        'line-opacity': 1,
+      },
+    },
+    {
+      // Вузька голуба серцевина маршруту: крізь неї кайма просвічує з обох боків.
+      id: ROUTE_MAIN_CORE_LAYER,
+      type: 'line',
+      source: ROUTE_QUALITY_SOURCE,
+      filter: ['==', ['get', 'passed'], false],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#0ea5e9',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 8, 16, 10],
+        'line-opacity': 1,
       },
     },
     {
