@@ -31,8 +31,10 @@ import type { PublishDriveSessionResult } from '@/services/driveModeService';
 import type { DriverFix } from '@/services/navigationService';
 import {
   DEFAULT_PAINT_STATUS_ID,
+  MAX_PAINT_ROAD_IDS,
   fetchPaintRouteGeometry,
   findPaintSegmentsAlongRoute,
+  formatPaintSuccessNotice,
   getPaintStatus,
   submitRoadPaint,
   type PaintSelectionMode,
@@ -253,12 +255,14 @@ export default function HomeClient() {
   const [paintStatusId, setPaintStatusId] = useState<PaintStatusId>(DEFAULT_PAINT_STATUS_ID);
   const [paintSelectedIds, setPaintSelectedIds] = useState<string[]>([]);
   const [paintRoutePoint, setPaintRoutePoint] = useState<MapPoint | null>(null);
+  const [paintRouteEnd, setPaintRouteEnd] = useState<MapPoint | null>(null);
   const [paintRouteGeometry, setPaintRouteGeometry] = useState<LineString | null>(null);
   const [paintIsRouting, setPaintIsRouting] = useState(false);
   const [paintIsSaving, setPaintIsSaving] = useState(false);
   const [paintError, setPaintError] = useState<string | null>(null);
   const [paintNotice, setPaintNotice] = useState<string | null>(null);
   const paintRequestTokenRef = useRef(0);
+  const paintSelectedIdsRef = useRef<string[]>([]);
   const paintNoticeTimerRef = useRef<number | null>(null);
   const paintStatus = useMemo(() => getPaintStatus(paintStatusId), [paintStatusId]);
 
@@ -800,8 +804,10 @@ export default function HomeClient() {
   // Етап 15: скидання виділення й скасування незавершеного запиту маршруту.
   const resetPaintSelection = useCallback(() => {
     paintRequestTokenRef.current += 1;
+    paintSelectedIdsRef.current = [];
     setPaintSelectedIds([]);
     setPaintRoutePoint(null);
+    setPaintRouteEnd(null);
     setPaintRouteGeometry(null);
     setPaintError(null);
     setPaintIsRouting(false);
@@ -818,9 +824,11 @@ export default function HomeClient() {
 
   const handlePaintCancel = useCallback(() => {
     paintRequestTokenRef.current += 1;
+    paintSelectedIdsRef.current = [];
     setPaintActive(false);
     setPaintSelectedIds([]);
     setPaintRoutePoint(null);
+    setPaintRouteEnd(null);
     setPaintRouteGeometry(null);
     setPaintError(null);
     setPaintIsRouting(false);
@@ -831,6 +839,7 @@ export default function HomeClient() {
     paintRequestTokenRef.current += 1;
     setPaintSelectionMode(nextMode);
     setPaintRoutePoint(null);
+    setPaintRouteEnd(null);
     setPaintRouteGeometry(null);
     setPaintIsRouting(false);
     setPaintError(null);
@@ -856,6 +865,7 @@ export default function HomeClient() {
       setPaintIsRouting(true);
       setPaintError(null);
       setPaintRoutePoint(null);
+      setPaintRouteEnd(point);
 
       try {
         const geometry = await fetchPaintRouteGeometry(start, point);
@@ -864,10 +874,17 @@ export default function HomeClient() {
         setPaintRouteGeometry(geometry);
         const found = findPaintSegmentsAlongRoute(geometry, roads?.features ?? []);
         if (found.length === 0) {
+          setPaintRouteEnd(null);
           setPaintError('Поруч із цим маршрутом не знайдено ділянок у базі. Спробуйте інші точки.');
           return;
         }
-        setPaintSelectedIds((previous) => Array.from(new Set([...previous, ...found])));
+        const merged = Array.from(new Set([...paintSelectedIdsRef.current, ...found]));
+        if (merged.length > MAX_PAINT_ROAD_IDS) {
+          setPaintError(
+            `Досягнуто максимум ${MAX_PAINT_ROAD_IDS} ділянок за одну оцінку. Збережіть виділене.`,
+          );
+        }
+        setPaintSelectedIds(merged.slice(0, MAX_PAINT_ROAD_IDS));
       } catch (cause) {
         if (token !== paintRequestTokenRef.current) return;
         setPaintError(
@@ -885,9 +902,11 @@ export default function HomeClient() {
   const handlePaintBrushPick = useCallback((roadIds: string[]) => {
     if (roadIds.length === 0) return;
     setPaintSelectedIds((previous) => {
+      if (previous.length >= MAX_PAINT_ROAD_IDS) return previous;
       const next = new Set(previous);
       let changed = false;
       for (const id of roadIds) {
+        if (next.size >= MAX_PAINT_ROAD_IDS) break;
         if (!next.has(id)) {
           next.add(id);
           changed = true;
@@ -927,15 +946,19 @@ export default function HomeClient() {
 
       paintRequestTokenRef.current += 1;
       setPaintActive(false);
+      paintSelectedIdsRef.current = [];
       setPaintSelectedIds([]);
       setPaintRoutePoint(null);
+      setPaintRouteEnd(null);
       setPaintRouteGeometry(null);
       setPaintIsRouting(false);
       setPaintError(null);
+      const savedSegments = result.segments.length;
+      const notice = formatPaintSuccessNotice(savedSegments);
       setPaintNotice(
         result.pointsAwarded > 0
-          ? `Оцінку збережено для ${result.segments.length} ділянок. +${result.pointsAwarded} балів!`
-          : `Оцінку збережено для ${result.segments.length} ділянок.`,
+          ? `${notice} (+${result.pointsAwarded} балів)`
+          : notice,
       );
       if (paintNoticeTimerRef.current !== null) {
         window.clearTimeout(paintNoticeTimerRef.current);
@@ -954,6 +977,10 @@ export default function HomeClient() {
       setPaintIsSaving(false);
     }
   }, [paintSelectedIds, paintIsSaving, paintStatus.rating, deviceId]);
+
+  useEffect(() => {
+    paintSelectedIdsRef.current = paintSelectedIds;
+  }, [paintSelectedIds]);
 
   useEffect(() => {
     return () => {
@@ -993,6 +1020,8 @@ export default function HomeClient() {
         paintColor={paintStatus.color}
         paintSelectedIds={paintSelectedIds}
         paintRouteGeometry={paintRouteGeometry}
+        paintPointA={paintRoutePoint ?? null}
+        paintPointB={paintRouteEnd}
         onPaintRoutePoint={(point) => {
           void handlePaintRoutePoint(point);
         }}

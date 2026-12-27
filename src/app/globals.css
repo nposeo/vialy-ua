@@ -826,6 +826,42 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   will-change: transform;
 }
 
+/* Маркери точок А і Б у режимі «Закрасити ділянку» */
+.vialy-paint-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 3px solid #ffffff;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow:
+    0 0 0 3px rgba(15, 23, 42, 0.16),
+    0 6px 16px rgba(15, 23, 42, 0.4);
+}
+
+.vialy-paint-marker--a {
+  background-color: #2563eb;
+}
+
+.vialy-paint-marker--b {
+  background-color: #f97316;
+}
+
+/* Під час малювання кистю палець не скролить сторінку й не тягне карту */
+.vialy-map-painting,
+.vialy-map-painting .maplibregl-canvas-container,
+.vialy-map-painting .maplibregl-canvas {
+  touch-action: none;
+  overscroll-behavior: contain;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vialy-paint-panel {
     animation: none;

@@ -11,6 +11,9 @@ import {
   calculatePaintBonusPoints,
   collectPaintIdsFromFeatures,
   findPaintSegmentsAlongRoute,
+  formatPaintSaveLabel,
+  formatPaintSuccessNotice,
+  getPaintHint,
   getPaintStatus,
   getPaintStatusByRating,
   isPaintRating,
@@ -51,8 +54,8 @@ test('roadPaint: статуси оцінки відрізка відповіда
     PAINT_STATUSES.map((status) => [status.label, status.rating, status.color]),
     [
       ['Гарна дорога', 4.5, '#22c55e'],
-      ['Є ями / Стан середній', 3, '#eab308'],
-      ['Розбита / Критичні ями', 1.5, '#ef4444'],
+      ['Є ями / Середня', 3, '#eab308'],
+      ['Розбита / Ями', 1.5, '#ef4444'],
     ],
   );
   assert.equal(getPaintStatus('fair').rating, 3);
@@ -63,6 +66,40 @@ test('roadPaint: статуси оцінки відрізка відповіда
   assert.equal(isPaintRating(0), false);
   assert.equal(getPaintStatusByRating(1.5)?.id, 'poor');
   assert.equal(getPaintStatusByRating(5), null);
+});
+
+test('roadPaint: українські підказки кроків і тексти кнопок', () => {
+  assert.equal(MAX_PAINT_ROAD_IDS, 50);
+  assert.equal(
+    getPaintHint({ selectionMode: 'route', selectedCount: 0, hasStartPoint: false, isRouting: false }),
+    'Тисніть на початок ділянки на дорозі',
+  );
+  assert.equal(
+    getPaintHint({ selectionMode: 'route', selectedCount: 0, hasStartPoint: true, isRouting: false }),
+    'Тепер тисніть на кінець ділянки',
+  );
+  assert.match(
+    getPaintHint({ selectionMode: 'route', selectedCount: 0, hasStartPoint: false, isRouting: true }),
+    /Будуємо маршрут/,
+  );
+  assert.match(
+    getPaintHint({ selectionMode: 'route', selectedCount: 3, hasStartPoint: false, isRouting: false }),
+    /3/,
+  );
+  assert.equal(
+    getPaintHint({ selectionMode: 'brush', selectedCount: 0, hasStartPoint: false, isRouting: false }),
+    'Затисніть палець або мишку й ведіть уздовж дороги',
+  );
+  assert.match(
+    getPaintHint({ selectionMode: 'brush', selectedCount: 2, hasStartPoint: false, isRouting: false }),
+    /2/,
+  );
+  assert.equal(formatPaintSaveLabel(1), 'Зберегти для 1 ділянок');
+  assert.equal(formatPaintSaveLabel(12), 'Зберегти для 12 ділянок');
+  assert.equal(
+    formatPaintSuccessNotice(4),
+    '✅ Дякуємо! Оновлено стан 4 ділянок дороги',
+  );
 });
 
 test('roadPaint: бонусні бали обмежені максимумом за пакет', () => {

@@ -11,6 +11,7 @@ import {
   lineString,
   point,
   pointToLineDistance,
+  simplify,
 } from '@turf/turf';
 import type { Feature, LineString } from 'geojson';
 import type { DriverProfile } from '../types/gamification';
@@ -19,7 +20,9 @@ import type { LngLatTuple, MapPoint, RoadFeature } from '../types/road';
 /** Радіус пошуку ділянок уздовж маршруту «точка А → точка Б», метри. */
 export const PAINT_ROUTE_CORRIDOR_METERS = 40;
 /** Максимум ділянок в одній пакетній оцінці (обмеження для API і БД). */
-export const MAX_PAINT_ROAD_IDS = 200;
+export const MAX_PAINT_ROAD_IDS = 50;
+/** Допуск спрощення лінії маршруту перед пошуком ділянок (градуси, ~30 м). */
+export const PAINT_ROUTE_SIMPLIFY_TOLERANCE = 0.0003;
 /** Бонусні бали за кожну оцінену ділянку відрізка. */
 export const PAINT_POINTS_PER_SEGMENT = 5;
 /** Верхня межа бонусу за один пакет, щоб не фармити бали. */
@@ -50,14 +53,14 @@ export const PAINT_STATUSES: readonly PaintStatusOption[] = [
   },
   {
     id: 'fair',
-    label: 'Є ями / Стан середній',
+    label: 'Є ями / Середня',
     rating: 3.0,
     color: '#eab308',
     emoji: '🟡',
   },
   {
     id: 'poor',
-    label: 'Розбита / Критичні ями',
+    label: 'Розбита / Ями',
     rating: 1.5,
     color: '#ef4444',
     emoji: '🔴',
@@ -109,6 +112,46 @@ export function getPaintStatusByRating(rating: number): PaintStatusOption | null
 export function calculatePaintBonusPoints(segmentsCount: number): number {
   const count = Number.isFinite(segmentsCount) ? Math.max(0, Math.floor(segmentsCount)) : 0;
   return Math.min(count * PAINT_POINTS_PER_SEGMENT, PAINT_MAX_BONUS_POINTS);
+}
+
+export interface PaintHintInput {
+  selectionMode: PaintSelectionMode;
+  selectedCount: number;
+  hasStartPoint: boolean;
+  isRouting: boolean;
+}
+
+/** Підказка поточного кроку в нижній панелі режиму «Закрасити ділянку». */
+export function getPaintHint(input: PaintHintInput): string {
+  const { selectionMode, selectedCount, hasStartPoint, isRouting } = input;
+
+  if (selectionMode === 'brush') {
+    return selectedCount > 0
+      ? `Зафарбовано ділянок: ${selectedCount}. Ведіть далі або натисніть «Зберегти».`
+      : 'Затисніть палець або мишку й ведіть уздовж дороги';
+  }
+
+  if (isRouting) {
+    return 'Будуємо маршрут і шукаємо ділянки вздовж нього…';
+  }
+
+  if (hasStartPoint) {
+    return 'Тепер тисніть на кінець ділянки';
+  }
+
+  if (selectedCount > 0) {
+    return `Виділено ділянок: ${selectedCount}. Натисніть «Зберегти» або тисніть нову точку А.`;
+  }
+
+  return 'Тисніть на початок ділянки на дорозі';
+}
+
+export function formatPaintSaveLabel(selectedCount: number): string {
+  return `Зберегти для ${selectedCount} ділянок`;
+}
+
+export function formatPaintSuccessNotice(segmentsCount: number): string {
+  return `✅ Дякуємо! Оновлено стан ${segmentsCount} ділянок дороги`;
 }
 
 function normalizeRouteLine(
@@ -174,8 +217,22 @@ export function findPaintSegmentsAlongRoute(
   roads: readonly RoadFeature[],
   maxMeters: number = PAINT_ROUTE_CORRIDOR_METERS,
 ): string[] {
-  const routeLine = normalizeRouteLine(route);
+  let routeLine = normalizeRouteLine(route);
   if (!routeLine || !Number.isFinite(maxMeters) || maxMeters < 0) return [];
+
+  // Спрощуємо лінію маршруту (turf.simplify), щоб не гальмувати пошук на довгих перегонах.
+  if (routeLine.geometry.coordinates.length > 2) {
+    try {
+      const simplified = simplify(routeLine, {
+        tolerance: PAINT_ROUTE_SIMPLIFY_TOLERANCE,
+        highQuality: false,
+      });
+      const simplifiedLine = normalizeRouteLine(simplified.geometry);
+      if (simplifiedLine) routeLine = simplifiedLine;
+    } catch {
+      // Якщо спрощення не вдалося, працюємо з вихідною геометрією.
+    }
+  }
 
   const routeCoords = routeLine.geometry.coordinates as LngLatTuple[];
   const sampledRouteCoords = sampleCoordinates(routeCoords);

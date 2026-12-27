@@ -1,17 +1,10 @@
 'use client';
 
-import {
-  Check,
-  Hand,
-  Loader2,
-  Paintbrush,
-  Route as RouteIcon,
-  Save,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Check, Loader2, Paintbrush, Save, Trash2, X } from 'lucide-react';
 import {
   PAINT_STATUSES,
+  formatPaintSaveLabel,
+  getPaintHint,
   type PaintSelectionMode,
   type PaintStatusId,
 } from '@/services/roadPaintService';
@@ -31,33 +24,6 @@ interface PaintRoadModeProps {
   error: string | null;
   onClear: () => void;
   onSave: () => void;
-}
-
-function getHint(
-  selectionMode: PaintSelectionMode,
-  selectedCount: number,
-  routePointCount: number,
-  isRouting: boolean,
-): string {
-  if (selectionMode === 'brush') {
-    return selectedCount > 0
-      ? `Зафарбовано ділянок: ${selectedCount}. Ведіть далі або натисніть «Зберегти».`
-      : 'Затисніть палець або мишку й ведіть уздовж дороги';
-  }
-
-  if (isRouting) {
-    return 'Будуємо маршрут і шукаємо ділянки вздовж нього…';
-  }
-
-  if (routePointCount === 1) {
-    return 'Точка А вибрана. Тепер тисніть на кінець ділянки (точка Б).';
-  }
-
-  if (selectedCount > 0) {
-    return `Виділено ділянок: ${selectedCount}. Натисніть «Зберегти» або тисніть нову точку А.`;
-  }
-
-  return 'Тисніть на початок ділянки, потім на кінець';
 }
 
 export default function PaintRoadMode({
@@ -81,22 +47,27 @@ export default function PaintRoadMode({
       <button
         type="button"
         onClick={onActivate}
-        aria-label="Оцінити відрізок дороги"
-        title="Оцінити відрізок дороги"
-        className="vialy-paint-button pointer-events-auto absolute right-4 bottom-[21.5rem] z-[15] inline-flex min-h-12 items-center gap-2 rounded-full border border-emerald-300 bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(5,150,105,0.7)] transition hover:from-emerald-700 hover:to-teal-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/70 active:scale-95 md:right-5 md:bottom-[21.75rem]"
+        aria-label="Закрасити ділянку"
+        title="Закрасити ділянку"
+        className="vialy-paint-button pointer-events-auto absolute right-4 bottom-60 z-[15] inline-flex min-h-12 items-center gap-2 rounded-full border border-emerald-300 bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(5,150,105,0.7)] transition hover:from-emerald-700 hover:to-teal-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/70 active:scale-95 md:right-5"
       >
         <Paintbrush className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <span>Оцінити відрізок</span>
+        <span>Закрасити ділянку</span>
       </button>
     );
   }
 
-  const hint = getHint(selectionMode, selectedCount, routePointCount, isRouting);
+  const hint = getPaintHint({
+    selectionMode,
+    selectedCount,
+    hasStartPoint: routePointCount > 0,
+    isRouting,
+  });
 
   return (
     <section
       role="dialog"
-      aria-label="Оцінка відрізка дороги"
+      aria-label="Закрасити ділянку"
       className="vialy-paint-panel pointer-events-auto absolute bottom-3 left-3 right-3 z-40 mx-auto max-h-[calc(100dvh-1.5rem)] max-w-2xl overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/95 p-3 shadow-[0_22px_55px_-18px_rgba(15,23,42,0.55)] backdrop-blur-md md:bottom-6 md:p-4"
     >
       <div className="flex items-center justify-between gap-2">
@@ -106,7 +77,7 @@ export default function PaintRoadMode({
           </span>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-extrabold text-slate-900">
-              Оцінити відрізок
+              Закрасити ділянку
             </h2>
             <p className="truncate text-[11px] font-medium text-slate-500">
               Оцініть якість цілого перегону в кілька дотиків
@@ -127,36 +98,8 @@ export default function PaintRoadMode({
         </button>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
-        <button
-          type="button"
-          onClick={() => onSelectionModeChange('route')}
-          aria-pressed={selectionMode === 'route'}
-          className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-            selectionMode === 'route'
-              ? 'bg-white text-blue-700 shadow-sm'
-              : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
-          }`}
-        >
-          <RouteIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Від точки до точки</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onSelectionModeChange('brush')}
-          aria-pressed={selectionMode === 'brush'}
-          className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-            selectionMode === 'brush'
-              ? 'bg-white text-blue-700 shadow-sm'
-              : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
-          }`}
-        >
-          <Hand className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Провести пальцем</span>
-        </button>
-      </div>
-
-      <div className="mt-2.5" role="group" aria-label="Стан дороги">
+      {/* Блок 1: вибір статусу (кольору покриття). */}
+      <div className="mt-3" role="group" aria-label="Стан дороги">
         <div className="grid grid-cols-3 gap-1.5">
           {PAINT_STATUSES.map((status) => {
             const selected = statusId === status.id;
@@ -200,6 +143,37 @@ export default function PaintRoadMode({
         </div>
       </div>
 
+      {/* Блок 2: спосіб виділення сегментів. */}
+      <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+        <button
+          type="button"
+          onClick={() => onSelectionModeChange('route')}
+          aria-pressed={selectionMode === 'route'}
+          className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            selectionMode === 'route'
+              ? 'bg-white text-blue-700 shadow-sm'
+              : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+          }`}
+        >
+          <span aria-hidden="true">📍</span>
+          <span>Від точки до точки</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectionModeChange('brush')}
+          aria-pressed={selectionMode === 'brush'}
+          className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            selectionMode === 'brush'
+              ? 'bg-white text-blue-700 shadow-sm'
+              : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+          }`}
+        >
+          <span aria-hidden="true">👆</span>
+          <span>Провести пальцем</span>
+        </button>
+      </div>
+
+      {/* Блок 3: підказка поточного кроку та дії. */}
       <p
         className="mt-2.5 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs font-semibold leading-snug text-slate-600"
         aria-live="polite"
@@ -247,7 +221,7 @@ export default function PaintRoadMode({
             ) : (
               <Save className="h-4 w-4 shrink-0" aria-hidden="true" />
             )}
-            <span>Зберегти оцінку для {selectedCount} ділянок</span>
+            <span>{formatPaintSaveLabel(selectedCount)}</span>
           </button>
         </div>
       )}

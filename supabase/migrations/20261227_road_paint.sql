@@ -119,7 +119,7 @@ begin
     raise exception 'Виділіть хоча б одну ділянку дороги';
   end if;
 
-  if array_length(p_road_ids, 1) > 200 then
+  if array_length(p_road_ids, 1) > 50 then
     raise exception 'Забагато ділянок в одній оцінці';
   end if;
 

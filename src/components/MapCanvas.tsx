@@ -101,6 +101,9 @@ interface MapCanvasProps {
   paintSelectedIds?: readonly string[];
   /** Геометрія дороги між точками А і Б для передпрогляду. */
   paintRouteGeometry?: LineString | null;
+  /** Маркери точок А і Б у режимі «Від точки до точки». */
+  paintPointA?: MapPoint | null;
+  paintPointB?: MapPoint | null;
   onPaintRoutePoint?: (point: MapPoint) => void;
   onPaintBrushPick?: (roadIds: string[]) => void;
   onRoadsLoaded: (data: RoadsData) => void;
@@ -675,7 +678,7 @@ function addBaseLayers(map: MapLibreMap): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#ffffff',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 8, 12, 13, 16, 16],
+        'line-width': 12,
         'line-opacity': 0.95,
       },
     },
@@ -686,7 +689,7 @@ function addBaseLayers(map: MapLibreMap): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'] as unknown as ExpressionSpecification,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 5, 12, 8.5, 16, 11],
+        'line-width': 8,
         'line-opacity': 1,
       },
     },
@@ -1410,6 +1413,15 @@ function createMarkerElement(kind: 'origin' | 'destination'): HTMLDivElement {
   return element;
 }
 
+/** Круглий маркер точки А / Б у режимі «Закрасити ділянку». */
+function createPaintMarkerElement(kind: 'a' | 'b'): HTMLDivElement {
+  const element = document.createElement('div');
+  element.className = `vialy-paint-marker vialy-paint-marker--${kind}`;
+  element.textContent = kind === 'a' ? 'А' : 'Б';
+  element.setAttribute('aria-hidden', 'true');
+  return element;
+}
+
 export default function MapCanvas({
   roads,
   cameras,
@@ -1433,6 +1445,8 @@ export default function MapCanvas({
   paintColor = '#22c55e',
   paintSelectedIds = [],
   paintRouteGeometry = null,
+  paintPointA = null,
+  paintPointB = null,
   onPaintRoutePoint,
   onPaintBrushPick,
   onRoadsLoaded,
@@ -1457,6 +1471,10 @@ export default function MapCanvas({
     destination: null,
   });
   const eventMarkersRef = useRef<Map<number, Marker>>(new Map());
+  const paintMarkersRef = useRef<{ a: Marker | null; b: Marker | null }>({
+    a: null,
+    b: null,
+  });
 
   // Геопозиція водія, режим ведення по карті та попередження (етап 13).
   const [gpsActive, setGpsActive] = useState(false);
@@ -1586,6 +1604,8 @@ export default function MapCanvas({
     onDriverFixChange,
     paintActive,
     paintSelectionMode,
+    paintPointA,
+    paintPointB,
     onPaintRoutePoint,
     onPaintBrushPick,
     onRoadsLoaded,
@@ -1616,6 +1636,8 @@ export default function MapCanvas({
       onDriverFixChange,
       paintActive,
       paintSelectionMode,
+      paintPointA,
+      paintPointB,
       onPaintRoutePoint,
       onPaintBrushPick,
       onRoadsLoaded,
@@ -2021,6 +2043,36 @@ export default function MapCanvas({
     }
   }, [closeCameraPopup, openEventPopup]);
 
+  const syncPaintMarkers = useCallback(() => {
+    const map = mapRef.current;
+    const maplibre = maplibreRef.current;
+    if (!map || !maplibre) return;
+
+    const current = latestRef.current;
+    const markers = paintMarkersRef.current;
+    const showMarkers = current.paintActive && current.paintSelectionMode === 'route';
+
+    if (markers.a) {
+      markers.a.remove();
+      markers.a = null;
+    }
+    if (markers.b) {
+      markers.b.remove();
+      markers.b = null;
+    }
+
+    if (showMarkers && current.paintPointA) {
+      markers.a = new maplibre.Marker({ element: createPaintMarkerElement('a') })
+        .setLngLat([current.paintPointA.lng, current.paintPointA.lat])
+        .addTo(map);
+    }
+    if (showMarkers && current.paintPointB) {
+      markers.b = new maplibre.Marker({ element: createPaintMarkerElement('b') })
+        .setLngLat([current.paintPointB.lng, current.paintPointB.lat])
+        .addTo(map);
+    }
+  }, []);
+
   const syncMarkers = useCallback(() => {
     const map = mapRef.current;
     const maplibre = maplibreRef.current;
@@ -2199,6 +2251,7 @@ export default function MapCanvas({
         applyCameraVisibility(map, current.showCameras);
         syncMarkers();
         syncEventMarkers();
+        syncPaintMarkers();
         notifyMapCenter();
 
         // Якщо GPS-фіксація вже прийшла до завантаження карти — одразу малюємо авто.
@@ -2287,7 +2340,7 @@ export default function MapCanvas({
         const rect = canvas.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
-        const pad = 12;
+        const pad = 15;
         const hits = map.queryRenderedFeatures(
           [
             [x - pad, y - pad],
@@ -2310,8 +2363,9 @@ export default function MapCanvas({
 
       const stopBrush = (): void => {
         if (!brushing) return;
+        // Панорамування лишається вимкненим, поки активний підрежим кисті;
+        // його повертає ефект під час виходу з режиму або перемикання способу.
         brushing = false;
-        map.dragPan.enable();
       };
 
       const handleMouseDown = (event: MouseEvent): void => {
@@ -2349,10 +2403,8 @@ export default function MapCanvas({
       canvasContainer.addEventListener('touchcancel', handleTouchEnd);
 
       const removeBrushListeners = (): void => {
-        if (brushing) {
-          brushing = false;
-          map.dragPan.enable();
-        }
+        brushing = false;
+        map.dragPan.enable();
         canvas.removeEventListener('mousedown', handleMouseDown);
         canvas.removeEventListener('mousemove', handleMouseMove);
         window.removeEventListener('mouseup', handleMouseUp);
@@ -2538,6 +2590,11 @@ export default function MapCanvas({
       markers.destination?.remove();
       markersRef.current = { origin: null, destination: null };
 
+      const paintMarkers = paintMarkersRef.current;
+      paintMarkers.a?.remove();
+      paintMarkers.b?.remove();
+      paintMarkersRef.current = { a: null, b: null };
+
       // eventMarkersRef — стабільна Map для маркерів подій (не вузол React).
       // eslint-disable-next-line react-hooks/exhaustive-deps
       const eventMarkers = eventMarkersRef.current;
@@ -2561,7 +2618,7 @@ export default function MapCanvas({
         delete (window as Window & { __vialyMap?: MapLibreMap }).__vialyMap;
       }
     };
-  }, [syncMarkers, syncEventMarkers, closeCameraPopup, openPoiPopup]);
+  }, [syncMarkers, syncEventMarkers, syncPaintMarkers, closeCameraPopup, openPoiPopup]);
 
   // Оновлення даних доріг (наприклад, після нового відгуку) — колір перераховує вираз шару.
   useEffect(() => {
@@ -2605,17 +2662,31 @@ export default function MapCanvas({
     );
   }, [paintActive, paintPreviewSegments, paintRouteGeometry]);
 
-  // Етап 15: курсор і повернення звичайного панорамування після виходу з режиму.
+  // Етап 15: у підрежимі кисті панорамування вимкнене, а контейнер не скролиться
+  // під час touchmove; після виходу з режиму dragPan і touch-action повертаються.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (!paintActive || paintSelectionMode !== 'brush') {
+    const isBrush = paintActive && paintSelectionMode === 'brush';
+    if (isBrush) {
+      map.dragPan.disable();
+    } else {
       map.dragPan.enable();
     }
-    if (map.getCanvas()) {
-      map.getCanvas().style.cursor = paintActive ? 'crosshair' : '';
+    const mapContainer = map.getCanvasContainer();
+    if (mapContainer) {
+      mapContainer.style.touchAction = isBrush ? 'none' : '';
+    }
+    const canvas = map.getCanvas();
+    if (canvas) {
+      canvas.style.cursor = paintActive ? 'crosshair' : '';
     }
   }, [paintActive, paintSelectionMode]);
+
+  // Маркери точок А і Б у режимі «Від точки до точки».
+  useEffect(() => {
+    syncPaintMarkers();
+  }, [paintActive, paintSelectionMode, paintPointA, paintPointB, syncPaintMarkers]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -2771,7 +2842,14 @@ export default function MapCanvas({
     <div className="absolute inset-0">
       <div
         ref={containerRef}
-        className="absolute inset-0 h-full w-full"
+        className={`absolute inset-0 h-full w-full ${
+          paintActive && paintSelectionMode === 'brush' ? 'vialy-map-painting' : ''
+        }`}
+        style={
+          paintActive && paintSelectionMode === 'brush'
+            ? { touchAction: 'none' }
+            : undefined
+        }
         role="application"
         aria-label="Інтерактивна карта якості автомобільних доріг України"
       />
@@ -2803,7 +2881,7 @@ export default function MapCanvas({
       </div>
 
       {!paintActive && (
-      <div className="pointer-events-none absolute right-3 bottom-60 z-30 flex flex-col items-end gap-2 md:right-4 md:bottom-64">
+      <div className="pointer-events-none absolute right-3 bottom-[21.5rem] z-30 flex flex-col items-end gap-2 md:right-4 md:bottom-[21.75rem]">
         {gpsError && (
           <div
             role="alert"
