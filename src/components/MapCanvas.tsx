@@ -107,6 +107,8 @@ interface MapCanvasProps {
   onPaintRoutePoint?: (point: MapPoint) => void;
   onPaintBrushPick?: (roadIds: string[]) => void;
   onRoadsLoaded: (data: RoadsData) => void;
+  /** Підвантажені L-дороги для поточного вікна карти: додаються до основного стану доріг. */
+  onLocalRoadsLoaded?: (data: RoadsData) => void;
   onRoadsError: (message: string) => void;
   onCamerasLoaded: (data: unknown) => void;
   onRoadSelect: (road: RoadFeature) => void;
@@ -227,6 +229,72 @@ const COLOR_ROAD_FAIR = RATING_COLORS.fair;
 const COLOR_ROAD_POOR = RATING_COLORS.poor;
 
 const EMPTY_DATA: SourceData = { type: 'FeatureCollection', features: [] };
+
+/** Локальні L-дороги підвантажуються чанками 1°×1° починаючи з цього зуму. */
+const LOCAL_ROADS_MIN_ZOOM = 10;
+const LOCAL_ROADS_CHUNK_BASE = '/local_roads/chunk_';
+const LOCAL_ROADS_INDEX_URL = '/local_roads_index.json';
+const ROADS_DATA_URL = '/roads.geojson?v=ukraine-full';
+
+function localChunkUrl(key: string): string {
+  return `${LOCAL_ROADS_CHUNK_BASE}${key}.json`;
+}
+
+let localRoadIndexPromise: Promise<Map<string, [number, number]>> | null = null;
+
+/** Легкий індекс L-ділянок (id → координати середини) для переходів ?road=l-… */
+function loadLocalRoadIndex(): Promise<Map<string, [number, number]>> {
+  if (!localRoadIndexPromise) {
+    localRoadIndexPromise = fetch(LOCAL_ROADS_INDEX_URL)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return (await response.json()) as unknown;
+      })
+      .then((data) => {
+        const index = new Map<string, [number, number]>();
+        if (!Array.isArray(data)) return index;
+        for (const raw of data) {
+          if (!raw || typeof raw !== 'object') continue;
+          const entry = raw as { id?: unknown; coords?: unknown };
+          if (typeof entry.id !== 'string' || !Array.isArray(entry.coords)) continue;
+          const lng = Number(entry.coords[0]);
+          const lat = Number(entry.coords[1]);
+          if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+          index.set(entry.id, [lng, lat]);
+        }
+        return index;
+      })
+      .catch((error: unknown) => {
+        console.warn('Не вдалося завантажити /local_roads_index.json', error);
+        localRoadIndexPromise = null;
+        return new Map<string, [number, number]>();
+      });
+  }
+  return localRoadIndexPromise;
+}
+
+/** Ключі чанків 1°×1°, які перетинають поточний прямокутник карти. */
+function localChunkKeysForBounds(bounds: {
+  getWest(): number;
+  getSouth(): number;
+  getEast(): number;
+  getNorth(): number;
+}): string[] {
+  const west = Math.max(-180, Math.floor(bounds.getWest()));
+  const east = Math.min(179, Math.floor(bounds.getEast()));
+  const south = Math.max(-90, Math.floor(bounds.getSouth()));
+  const north = Math.min(89, Math.floor(bounds.getNorth()));
+  const keys: string[] = [];
+  if (east < west || north < south) return keys;
+  // Захист від випадкового величезного прямокутника на низькому зумі.
+  if ((east - west + 1) * (north - south + 1) > 64) return keys;
+  for (let lat = south; lat <= north; lat += 1) {
+    for (let lng = west; lng <= east; lng += 1) {
+      keys.push(`${lat}_${lng}`);
+    }
+  }
+  return keys;
+}
 
 /**
  * Колір лінії залежить від властивості rating:
@@ -1557,6 +1625,7 @@ export default function MapCanvas({
   onPaintRoutePoint,
   onPaintBrushPick,
   onRoadsLoaded,
+  onLocalRoadsLoaded,
   onRoadsError,
   onCamerasLoaded,
   onRoadSelect,
@@ -1568,6 +1637,9 @@ export default function MapCanvas({
   const layersReadyRef = useRef(false);
   const fetchStartedRef = useRef(false);
   const camerasFetchStartedRef = useRef(false);
+  /** Кеш у пам'яті: які чанки L-доріг уже завантажені або в процесі завантаження. */
+  const localLoadedChunksRef = useRef<Set<string>>(new Set());
+  const localPendingChunksRef = useRef<Set<string>>(new Set());
   const popupRef = useRef<Popup | null>(null);
   const eventPopupRef = useRef<{ popup: Popup; eventId: number } | null>(null);
   const poiPopupRef = useRef<{ popup: Popup; poiId: string } | null>(null);
@@ -1716,6 +1788,7 @@ export default function MapCanvas({
     onPaintRoutePoint,
     onPaintBrushPick,
     onRoadsLoaded,
+    onLocalRoadsLoaded,
     onRoadsError,
     onCamerasLoaded,
     onRoadSelect,
@@ -1748,6 +1821,7 @@ export default function MapCanvas({
       onPaintRoutePoint,
       onPaintBrushPick,
       onRoadsLoaded,
+      onLocalRoadsLoaded,
       onRoadsError,
       onCamerasLoaded,
       onRoadSelect,
@@ -2221,7 +2295,7 @@ export default function MapCanvas({
 
     // ?v=11629 змушує навіть старий Service Worker (stale-while-revalidate) не віддавати
     // закешовану попередню версію файлу, доки новий SW не активується.
-    fetch('/roads.geojson?v=11629', { cache: 'no-store' })
+    fetch(ROADS_DATA_URL, { cache: 'no-store' })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return (await response.json()) as unknown;
@@ -2336,11 +2410,49 @@ export default function MapCanvas({
         }
       });
 
+      /** Довантажує L-чанки 1°×1° для поточного вікна карти (лише при zoom ≥ 10). */
+      const syncLocalRoadChunks = (): void => {
+        if (disposed || map.getZoom() < LOCAL_ROADS_MIN_ZOOM) return;
+        const keys = localChunkKeysForBounds(map.getBounds());
+        for (const key of keys) {
+          if (localLoadedChunksRef.current.has(key) || localPendingChunksRef.current.has(key)) {
+            continue;
+          }
+          localPendingChunksRef.current.add(key);
+          fetch(localChunkUrl(key))
+            .then(async (response) => {
+              if (!response.ok) return null;
+              return (await response.json()) as unknown;
+            })
+            .then((data) => {
+              localPendingChunksRef.current.delete(key);
+              if (disposed || !data) return;
+              const collection = data as { type?: unknown; features?: unknown };
+              if (
+                collection.type !== 'FeatureCollection' ||
+                !Array.isArray(collection.features)
+              ) {
+                return;
+              }
+              localLoadedChunksRef.current.add(key);
+              if (collection.features.length > 0) {
+                latestRef.current.onLocalRoadsLoaded?.(data as RoadsData);
+              }
+            })
+            .catch((error: unknown) => {
+              localPendingChunksRef.current.delete(key);
+              console.warn(`Не вдалося завантажити локальні дороги ${key}`, error);
+            });
+        }
+      };
+      map.on('moveend', syncLocalRoadChunks);
+
       map.on('load', () => {
         if (disposed) return;
 
         addBaseLayers(map);
         layersReadyRef.current = true;
+        syncLocalRoadChunks();
 
         const current = latestRef.current;
         applyRoadsData(map, current.roads);
@@ -2408,6 +2520,21 @@ export default function MapCanvas({
           if (focusedRoad) {
             lastFocusedRoadIdRef.current = current.focusRoadId;
             flyToRoad(map, focusedRoad);
+          } else if (/^l-\d+$/.test(current.focusRoadId)) {
+            const roadId = current.focusRoadId;
+            void loadLocalRoadIndex().then((index) => {
+              if (disposed || !mapRef.current) return;
+              if (lastFocusedRoadIdRef.current === roadId) return;
+              const coords = index.get(roadId);
+              if (!coords) return;
+              lastFocusedRoadIdRef.current = roadId;
+              map.easeTo({
+                center: coords,
+                zoom: Math.max(map.getZoom(), 13),
+                duration: 900,
+                essential: true,
+              });
+            });
           }
         } else if (current.focusRef) {
           const refSegments = current.roads?.features.filter(
@@ -2870,10 +2997,31 @@ export default function MapCanvas({
     if (lastFocusedRoadIdRef.current === focusRoadId) return;
 
     const road = roads.features.find((feature) => feature.properties.id === focusRoadId);
-    if (!road) return;
+    if (road) {
+      lastFocusedRoadIdRef.current = focusRoadId;
+      flyToRoad(map, road);
+      return undefined;
+    }
 
-    lastFocusedRoadIdRef.current = focusRoadId;
-    flyToRoad(map, road);
+    // L-ділянка ще не в чанку: летимо до її середини з легкого індексу,
+    // а moveend на zoom ≥ 10 підвантажить потрібний чанк 1°×1°.
+    if (!/^l-\d+$/.test(focusRoadId)) return undefined;
+    let cancelled = false;
+    void loadLocalRoadIndex().then((index) => {
+      if (cancelled || !mapRef.current || lastFocusedRoadIdRef.current === focusRoadId) return;
+      const coords = index.get(focusRoadId);
+      if (!coords) return;
+      lastFocusedRoadIdRef.current = focusRoadId;
+      map.easeTo({
+        center: coords,
+        zoom: Math.max(map.getZoom(), 13),
+        duration: 900,
+        essential: true,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [focusRoadId, roads]);
 
   // Підгонка карти під усі ділянки траси з посилання ?ref={ref}.

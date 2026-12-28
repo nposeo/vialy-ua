@@ -1,5 +1,5 @@
 import { cache } from 'react';
-import { findRoadsByRef, getRoadsCatalog } from '@/lib/roadsCatalog';
+import { findRoadsByRef, getLocalRoadsIndex, getRoadsCatalog } from '@/lib/roadsCatalog';
 import { supabase, supabaseStatus } from '@/lib/supabase';
 import { getDriverRank } from '@/services/gamificationService';
 import {
@@ -266,17 +266,7 @@ export interface RoadCategoryGroup extends RoadCategoryMeta {
   roads: RoadSummary[];
 }
 
-/** Місцевий сегмент без номера (S/L) для вкладки «Місцеві дороги» в каталозі. */
-export interface LocalRoadSegment {
-  id: string;
-  name: string;
-  roadClass: RoadClass;
-  categoryLabel: string;
-  rating: number;
-  reportsCount: number;
-}
-
-/** Будь-яка ділянка з public/roads.geojson (номерна або місцева) для повного каталогу. */
+/** Будь-яка ділянка з public/roads_index.json або local_roads_index.json для каталогу. */
 export interface CatalogRoadSegment {
   id: string;
   /** Номер траси для номерних ділянок або порожній рядок для місцевих. */
@@ -295,9 +285,12 @@ export interface RoadCatalogData {
   totalRoads: number;
   totalSegments: number;
   totalLocalSegments: number;
-  localSegments: LocalRoadSegment[];
-  /** Усі 11 629 ділянок (номерні + місцеві) для пагінації та наскрізного пошуку. */
-  segments: CatalogRoadSegment[];
+  /** Кількість основних ділянок (M/H/P/T/S) у public/roads_index.json. */
+  mainIndexCount: number;
+  /** Кількість L-ділянок у local_roads_index.json (усі вони без номера). */
+  localIndexCount: number;
+  /** Ручні оцінки Supabase, які клієнт накладає на легкі індекси ділянок. */
+  segmentRatings: Record<string, { rating: number; reportsCount: number }>;
   totalReportsCount: number;
 }
 
@@ -353,47 +346,27 @@ function buildRoad(ref: string, features: RoadFeature[], remote: Map<string, Rem
 
 /** Повний каталог усіх унікальних трас України, згрупований за категоріями. */
 export async function getRoadCatalog(): Promise<RoadCatalogData> {
-  const [features, remote] = await Promise.all([getRoadsCatalog(), loadRemoteRatings()]);
+  const [features, remote, localIndex] = await Promise.all([
+    getRoadsCatalog(),
+    loadRemoteRatings(),
+    getLocalRoadsIndex(),
+  ]);
 
   const grouped = new Map<string, RoadFeature[]>();
-  const localSegments: LocalRoadSegment[] = [];
-  const segments: CatalogRoadSegment[] = [];
+  let localSegmentsCount = 0;
   let localReportsCount = 0;
 
   for (const feature of features) {
     const { properties } = feature;
     const ref = properties.ref.trim();
     const remoteRating = remote.get(properties.id);
-    const roadClass = ref
-      ? (properties.roadClass ?? getRoadClassFromRef(ref) ?? 'T')
-      : (properties.roadClass ?? 'L');
-    const rating = clampRating(remoteRating ? remoteRating.rating : properties.rating);
     const reportsCount = remoteRating
       ? toNonNegativeInt(remoteRating.reportsCount)
       : toNonNegativeInt(properties.ratingsCount);
-    const categoryLabel = getCategoryLabel(roadClass);
-
-    segments.push({
-      id: properties.id,
-      ref,
-      roadRef: ref,
-      name: properties.name,
-      roadClass,
-      categoryLabel,
-      rating,
-      reportsCount,
-    });
 
     if (!ref) {
+      localSegmentsCount += 1;
       localReportsCount += reportsCount;
-      localSegments.push({
-        id: properties.id,
-        name: properties.name,
-        roadClass,
-        categoryLabel,
-        rating,
-        reportsCount,
-      });
       continue;
     }
     const list = grouped.get(ref);
@@ -411,33 +384,28 @@ export async function getRoadCatalog(): Promise<RoadCatalogData> {
   }
 
   summaries.sort((a, b) => compareRoadRefs(a.ref, b.ref));
-  localSegments.sort((a, b) => a.name.localeCompare(b.name, 'uk', { numeric: true }));
-  // Номерні ділянки — за номером траси та id, місцеві — за назвою населеного пункту.
-  segments.sort((a, b) => {
-    if (a.roadRef && !b.roadRef) return -1;
-    if (!a.roadRef && b.roadRef) return 1;
-    if (a.roadRef) {
-      const refDiff = compareRoadRefs(a.roadRef, b.roadRef);
-      if (refDiff !== 0) return refDiff;
-      return a.id.localeCompare(b.id, 'uk', { numeric: true });
-    }
-    const nameDiff = a.name.localeCompare(b.name, 'uk', { numeric: true });
-    if (nameDiff !== 0) return nameDiff;
-    return a.id.localeCompare(b.id, 'uk', { numeric: true });
-  });
 
   const groups: RoadCategoryGroup[] = ROAD_CATEGORY_GROUPS.map((meta) => ({
     ...meta,
     roads: summaries.filter((road) => meta.classes.includes(road.roadClass)),
   }));
 
+  const segmentRatings: Record<string, { rating: number; reportsCount: number }> = {};
+  for (const [id, value] of remote) {
+    segmentRatings[id] = {
+      rating: clampRating(value.rating),
+      reportsCount: toNonNegativeInt(value.reportsCount),
+    };
+  }
+
   return {
     groups,
     totalRoads: summaries.length,
-    totalSegments: features.length,
-    totalLocalSegments: localSegments.length,
-    localSegments,
-    segments,
+    totalSegments: features.length + localIndex.length,
+    totalLocalSegments: localSegmentsCount + localIndex.length,
+    mainIndexCount: features.length,
+    localIndexCount: localIndex.length,
+    segmentRatings,
     totalReportsCount: numberedReportsCount + localReportsCount,
   };
 }

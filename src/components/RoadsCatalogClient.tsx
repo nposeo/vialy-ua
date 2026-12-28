@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, MapPin, Search, X } from 'lucide-react';
 import RatingStars from '@/components/RatingStars';
@@ -14,10 +14,45 @@ import type {
 interface RoadsCatalogClientProps {
   groups: RoadCategoryGroup[];
   totalRoads: number;
-  segments: CatalogRoadSegment[];
   totalSegments: number;
   totalLocalSegments: number;
+  /** Кількість основних ділянок (M/H/P/T/S) у public/roads_index.json. */
+  mainIndexCount?: number;
+  /** Кількість L-ділянок у легкому public/local_roads_index.json. */
+  localIndexCount?: number;
+  segmentRatings?: Record<string, { rating: number; reportsCount: number }>;
 }
+
+type MainRoadIndexEntry = {
+  id: string;
+  ref: string;
+  name: string;
+  roadClass: string;
+};
+
+type LocalRoadIndexEntry = {
+  id: string;
+  name: string;
+  coords?: [number, number];
+};
+
+const SEGMENT_CLASS_LABELS: Record<string, string> = {
+  M: 'Міжнародна траса',
+  H: 'Національна траса',
+  P: 'Регіональна дорога',
+  T: 'Територіальна дорога',
+  S: 'Районна дорога',
+  L: 'Межсельська дорога',
+};
+
+const SEGMENT_DEFAULT_RATINGS: Record<string, number> = {
+  M: 4.2,
+  H: 3.6,
+  P: 3.0,
+  T: 3.0,
+  S: 2.8,
+  L: 2.8,
+};
 
 type FilterKey = 'all' | RoadCategoryKey | 'local' | 'segments';
 
@@ -63,20 +98,116 @@ function matchesSegmentQuery(segment: CatalogRoadSegment, query: string): boolea
 export default function RoadsCatalogClient({
   groups,
   totalRoads,
-  segments,
   totalSegments,
   totalLocalSegments,
+  mainIndexCount = 0,
+  localIndexCount = 0,
+  segmentRatings = {},
 }: RoadsCatalogClientProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterKey>('all');
   const [page, setPage] = useState(0);
+  const [indexSegments, setIndexSegments] = useState<CatalogRoadSegment[] | null>(null);
 
   const normalizedQuery = normalizeQuery(query);
   const isSegmentTab = filter === 'local' || filter === 'segments';
 
+  // Легкі індекси ділянок (основний ~1 МБ + L ~5 МБ) підвантажуються лише коли
+  // реально потрібні: на вкладках місцевих/усіх ділянок або під час пошуку.
+  const shouldLoadIndex =
+    filter === 'local' || filter === 'segments' || normalizedQuery.length > 0;
+  const indexLoading = shouldLoadIndex && indexSegments === null;
+
+  useEffect(() => {
+    if (!shouldLoadIndex || indexSegments !== null) return;
+    let cancelled = false;
+    const loadJson = (url: string): Promise<unknown> =>
+      fetch(url)
+        .then(async (response) => (response.ok ? await response.json() : []))
+        .catch((error: unknown) => {
+          console.warn(`Не вдалося завантажити ${url}`, error);
+          return [];
+        });
+
+    Promise.all([loadJson('/roads_index.json'), loadJson('/local_roads_index.json')]).then(
+      ([mainData, localData]) => {
+        if (cancelled) return;
+        const entries: CatalogRoadSegment[] = [];
+        const toSegment = (
+          id: string,
+          ref: string,
+          name: string,
+          roadClass: string,
+        ): CatalogRoadSegment => {
+          const remote = segmentRatings[id];
+          return {
+            id,
+            ref,
+            roadRef: ref,
+            name,
+            roadClass: roadClass as CatalogRoadSegment['roadClass'],
+            categoryLabel: SEGMENT_CLASS_LABELS[roadClass] ?? 'Дорога',
+            rating: remote ? remote.rating : (SEGMENT_DEFAULT_RATINGS[roadClass] ?? 2.8),
+            reportsCount: remote ? remote.reportsCount : 0,
+          };
+        };
+
+        if (Array.isArray(mainData)) {
+          for (const raw of mainData) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Partial<MainRoadIndexEntry>;
+            if (
+              typeof entry.id !== 'string' ||
+              typeof entry.name !== 'string' ||
+              typeof entry.roadClass !== 'string'
+            ) {
+              continue;
+            }
+            entries.push(
+              toSegment(
+                entry.id,
+                typeof entry.ref === 'string' ? entry.ref.trim() : '',
+                entry.name,
+                entry.roadClass,
+              ),
+            );
+          }
+        }
+        if (Array.isArray(localData)) {
+          for (const raw of localData) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Partial<LocalRoadIndexEntry>;
+            if (typeof entry.id !== 'string' || typeof entry.name !== 'string') continue;
+            entries.push(toSegment(entry.id, '', entry.name, 'L'));
+          }
+        }
+        setIndexSegments(entries);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldLoadIndex, indexSegments, segmentRatings]);
+
+  // Номерні ділянки — за номером траси (порядок із roads_index.json), місцеві
+  // S/L — за назвою населеного пункту.
+  const allSegments = useMemo(() => {
+    if (!indexSegments) return [];
+    const numbered = indexSegments.filter((segment) => segment.roadRef);
+    const local = indexSegments
+      .filter((segment) => !segment.roadRef)
+      .sort(
+        (a, b) =>
+          a.name.localeCompare(b.name, 'uk', { numeric: true }) ||
+          a.id.localeCompare(b.id, 'uk', { numeric: true }),
+      );
+    return [...numbered, ...local];
+  }, [indexSegments]);
+
   const localSegments = useMemo(
-    () => segments.filter((segment) => !segment.roadRef),
-    [segments],
+    () => allSegments.filter((segment) => !segment.roadRef),
+    [allSegments],
   );
 
   const filteredGroups = useMemo(
@@ -98,18 +229,19 @@ export default function RoadsCatalogClient({
     [filteredGroups],
   );
 
-  // Наскрізний пошук по всьому масиву з 11 629 ділянок: на вкладках місцевих —
-  // лише S/L, на вкладці «Усі ділянки» та під час пошуку з інших вкладок — усі.
+  // Наскрізний пошук по всьому масиву ділянок країни: на вкладках місцевих —
+  // лише S/L (включно з L із local_roads_index.json), на вкладці «Усі ділянки»
+  // та під час пошуку з інших вкладок — усі.
   const segmentMatches = useMemo(() => {
     let source: CatalogRoadSegment[];
     if (filter === 'local') source = localSegments;
-    else if (filter === 'segments') source = segments;
-    else if (normalizedQuery) source = segments;
+    else if (filter === 'segments') source = allSegments;
+    else if (normalizedQuery) source = allSegments;
     else return [];
 
     if (!normalizedQuery) return source;
     return source.filter((segment) => matchesSegmentQuery(segment, normalizedQuery));
-  }, [filter, localSegments, segments, normalizedQuery]);
+  }, [filter, localSegments, allSegments, normalizedQuery]);
 
   const visibleCount = matchedRoadsCount + segmentMatches.length;
 
@@ -149,7 +281,7 @@ export default function RoadsCatalogClient({
     setPage(0);
   };
 
-  const nothingFound = visibleCount === 0;
+  const nothingFound = visibleCount === 0 && !indexLoading;
 
   const segmentSectionTitle =
     filter === 'local'
@@ -160,10 +292,10 @@ export default function RoadsCatalogClient({
 
   const segmentSectionDescription =
     filter === 'local'
-      ? 'Ділянки районних (secondary) і міжсільських (tertiary) доріг без номера — по ~1.5 км, із назвою за найближчим населеним пунктом. Натисніть «Показати на карті», щоб відкрити й оцінити саме цей відрізок.'
+      ? `Ділянки районних (S) і міжсільських (L) доріг без номера — по ~2.5 км, із назвою за найближчим населеним пунктом. Усього ${totalLocalSegments.toLocaleString('uk-UA')} місцевих ділянок (${localIndexCount.toLocaleString('uk-UA')} L підвантажуються з легкого індексу). Натисніть «Показати на карті», щоб відкрити й оцінити саме цей відрізок.`
       : filter === 'segments'
-        ? `Повний перелік усіх ${totalSegments.toLocaleString('uk-UA')} ділянок із public/roads.geojson — номерні траси та місцеві дороги. На сторінці показано ${PAGE_SIZE} записів, решта доступна через пагінацію та пошук.`
-        : `Пошук виконано по всьому масиву з ${totalSegments.toLocaleString('uk-UA')} ділянок (номерні та місцеві), а не лише по поточній сторінці.`;
+        ? `Повний перелік усіх ${totalSegments.toLocaleString('uk-UA')} ділянок країни — номерні траси та обласні (S) з roads_index.json (${mainIndexCount.toLocaleString('uk-UA')}) плюс місцеві (L) з local_roads_index.json. На сторінці показано ${PAGE_SIZE} записів, решта доступна через пагінацію та пошук.`
+        : `Пошук виконано по всьому масиву з ${totalSegments.toLocaleString('uk-UA')} ділянок (номерні, обласні та місцеві L через local_roads_index.json), а не лише по поточній сторінці.`;
 
   return (
     <div>
@@ -246,6 +378,7 @@ export default function RoadsCatalogClient({
                     ['трасу', 'траси', 'трас'],
                   )}`}
           {normalizedQuery ? ` за запитом «${query.trim()}»` : ''}.
+          {indexLoading ? ' Завантаження покажчика ділянок…' : ''}
         </p>
       </div>
 

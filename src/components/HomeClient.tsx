@@ -197,6 +197,9 @@ function normalizeRoads(data: unknown): RoadsData | null {
 
 export default function HomeClient() {
   const [baseRoads, setBaseRoads] = useState<RoadsData | null>(null);
+  // L-дороги (tertiary), підвантажені чанками 1°×1° при наближенні карти.
+  const [localRoads, setLocalRoads] = useState<RoadFeature[]>([]);
+  const knownLocalRoadIdsRef = useRef<Set<string>>(new Set());
   const [roadsError, setRoadsError] = useState<string | null>(null);
 
   const [remoteRatings, setRemoteRatings] = useState<ReadonlyMap<string, RoadRatingRecord>>(
@@ -291,10 +294,14 @@ export default function HomeClient() {
   // а оцінки, надіслані в цій сесії, мають найвищий пріоритет.
   const roads = useMemo<RoadsData | null>(() => {
     if (!baseRoads) return null;
-    if (remoteRatings.size === 0 && localRatings.size === 0) return baseRoads;
+    const hasLocal = localRoads.length > 0;
+    if (!hasLocal && remoteRatings.size === 0 && localRatings.size === 0) return baseRoads;
 
-    let changed = false;
-    const features = baseRoads.features.map((feature) => {
+    let changed = hasLocal;
+    const allFeatures = hasLocal
+      ? [...baseRoads.features, ...localRoads]
+      : baseRoads.features;
+    const features = allFeatures.map((feature) => {
       const rating =
         localRatings.get(feature.properties.id) ?? remoteRatings.get(feature.properties.id);
       if (!rating) return feature;
@@ -318,7 +325,7 @@ export default function HomeClient() {
     });
 
     return changed ? { ...baseRoads, features } : baseRoads;
-  }, [baseRoads, localRatings, remoteRatings]);
+  }, [baseRoads, localRoads, localRatings, remoteRatings]);
 
   const myLocation = useMemo(() => buildMyLocation(driverLocation), [driverLocation]);
   const effectiveOrigin = origin ?? myLocation;
@@ -628,10 +635,13 @@ export default function HomeClient() {
       setRoadsError(null);
 
       // Якщо в адресі вказано невідому ділянку — прибираємо параметр,
-      // щоб посилання не залишалося зламаним.
+      // щоб посилання не залишалося зламаним. L-ділянки живуть у чанках
+      // local_roads/ і підвантажуються окремо, тому їх не відкидаємо тут.
       if (
         selectedRoadId &&
-        !normalized.features.some((feature) => feature.properties.id === selectedRoadId)
+        !/^l-\d+$/.test(selectedRoadId) &&
+        !normalized.features.some((feature) => feature.properties.id === selectedRoadId) &&
+        !knownLocalRoadIdsRef.current.has(selectedRoadId)
       ) {
         setSelectedRoadId(null);
         setFocusRoadId(null);
@@ -640,6 +650,19 @@ export default function HomeClient() {
     },
     [selectedRoadId],
   );
+
+  const handleLocalRoadsLoaded = useCallback((data: RoadsData) => {
+    const normalized = normalizeRoads(data);
+    if (!normalized) return;
+    const fresh = normalized.features.filter(
+      (feature) => !knownLocalRoadIdsRef.current.has(feature.properties.id),
+    );
+    if (fresh.length === 0) return;
+    for (const feature of fresh) {
+      knownLocalRoadIdsRef.current.add(feature.properties.id);
+    }
+    setLocalRoads((previous) => [...previous, ...fresh]);
+  }, []);
 
   const handleRoadsError = useCallback((message: string) => {
     setRoadsError(message);
@@ -1048,6 +1071,7 @@ export default function HomeClient() {
         }}
         onPaintBrushPick={handlePaintBrushPick}
         onRoadsLoaded={handleRoadsLoaded}
+        onLocalRoadsLoaded={handleLocalRoadsLoaded}
         onRoadsError={handleRoadsError}
         onCamerasLoaded={handleCamerasLoaded}
         onRoadSelect={handleRoadSelect}

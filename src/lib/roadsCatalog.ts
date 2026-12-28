@@ -2,7 +2,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { RoadFeature, RoadsData } from '@/types/road';
 
+export interface LocalRoadIndexEntry {
+  id: string;
+  name: string;
+  coords: [number, number];
+}
+
 let catalogPromise: Promise<RoadFeature[]> | null = null;
+let localIndexPromise: Promise<LocalRoadIndexEntry[]> | null = null;
 
 /**
  * Читає публічний каталог ділянок із public/roads.geojson для серверних
@@ -37,6 +44,36 @@ export function getRoadsCatalog(): Promise<RoadFeature[]> {
     catalogPromise = loadRoadsCatalog();
   }
   return catalogPromise;
+}
+
+/**
+ * Легкий індекс L-ділянок (id, name, coords) із public/local_roads_index.json.
+ * Використовується для підрахунку місцевих ділянок у каталозі.
+ */
+async function loadLocalRoadsIndex(): Promise<LocalRoadIndexEntry[]> {
+  try {
+    const filePath = path.join(process.cwd(), 'public', 'local_roads_index.json');
+    const raw = await readFile(filePath, 'utf8');
+    const data = JSON.parse(raw) as unknown;
+    if (!Array.isArray(data)) return [];
+    return data.filter(
+      (entry): entry is LocalRoadIndexEntry =>
+        Boolean(entry) &&
+        typeof (entry as LocalRoadIndexEntry).id === 'string' &&
+        typeof (entry as LocalRoadIndexEntry).name === 'string' &&
+        Array.isArray((entry as LocalRoadIndexEntry).coords),
+    );
+  } catch (error) {
+    console.error('Не вдалося прочитати public/local_roads_index.json', error);
+    return [];
+  }
+}
+
+export function getLocalRoadsIndex(): Promise<LocalRoadIndexEntry[]> {
+  if (!localIndexPromise) {
+    localIndexPromise = loadLocalRoadsIndex();
+  }
+  return localIndexPromise;
 }
 
 export async function findRoadInCatalog(
