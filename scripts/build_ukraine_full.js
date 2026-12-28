@@ -254,7 +254,7 @@ async function readPlaces() {
   for (const file of [PLACES_SHP, PLACES_DBF]) {
     if (!fs.existsSync(file)) throw new Error(`Не знайдено ${file}`);
   }
-  const reader = await shapefile.open(PLACES_SHP, PLACES_DBF);
+  const reader = await shapefile.open(PLACES_SHP, PLACES_DBF, { encoding: 'utf-8' });
   const rows = [];
   while (true) {
     const result = await reader.read();
@@ -282,7 +282,7 @@ async function readRoadWays(existingRefs) {
   for (const file of [ROADS_SHP, ROADS_DBF]) {
     if (!fs.existsSync(file)) throw new Error(`Не знайдено ${file}`);
   }
-  const reader = await shapefile.open(ROADS_SHP, ROADS_DBF);
+  const reader = await shapefile.open(ROADS_SHP, ROADS_DBF, { encoding: 'utf-8' });
   const edgesS = [];
   const edgesL = [];
   const stats = {
