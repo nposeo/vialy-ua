@@ -125,18 +125,38 @@ function main() {
     local.push(simplified);
   }
 
-  // Захист від дублікатів id між двома джерелами.
-  const seenIds = new Set();
+  // Гарантуємо строго унікальні id: перший сегмент зберігає оригінальний id
+  // (щоб не втратити оцінки в Supabase), а можливий дублікат отримує суфікс -2, -3...
+  const takenIds = new Set();
   const features = [];
-  let duplicateIds = 0;
-  for (const feature of [...numbered, ...local]) {
-    const id = String(feature?.properties?.id ?? feature?.id ?? '');
-    if (!id || seenIds.has(id)) {
-      duplicateIds += 1;
-      continue;
+  let renamedDuplicates = 0;
+  for (let index = 0; index < numbered.length + local.length; index += 1) {
+    const feature = index < numbered.length ? numbered[index] : local[index - numbered.length];
+    const originalId = String(feature?.properties?.id ?? feature?.id ?? '').trim();
+    let id = originalId || `road-${index + 1}`;
+    if (takenIds.has(id)) {
+      let suffix = 2;
+      while (takenIds.has(`${id}-${suffix}`)) suffix += 1;
+      id = `${id}-${suffix}`;
+      renamedDuplicates += 1;
     }
-    seenIds.add(id);
-    features.push(feature);
+    takenIds.add(id);
+    if (id === originalId) {
+      features.push(feature);
+    } else {
+      features.push({
+        ...feature,
+        id,
+        properties: { ...(feature.properties ?? {}), id },
+      });
+    }
+  }
+
+  if (features.length !== numbered.length + local.length) {
+    throw new Error(
+      `Втрачено сегменти під час об'єднання: очікувалось ${numbered.length + local.length}, ` +
+        `отримано ${features.length}`,
+    );
   }
 
   const collection = { type: 'FeatureCollection', features };
@@ -157,7 +177,7 @@ function main() {
   console.log(
     `Місцеві: ${local.length} сегментів S/L` +
       (localSkipped > 0 ? ` (пропущено без геометрії: ${localSkipped})` : '') +
-      (duplicateIds > 0 ? ` (дублів id: ${duplicateIds})` : ''),
+      (renamedDuplicates > 0 ? ` (перейменовано дублів id: ${renamedDuplicates})` : ''),
   );
   console.log(
     `Разом: ${features.length} сегментів — ` +

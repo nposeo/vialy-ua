@@ -132,6 +132,8 @@ const ROADS_LINE_LAYERS = {
   S: 'roads-line-s',
   L: 'roads-line-l',
 } as const;
+/** Fallback-шар для ділянок із порожнім/нестандартним roadClass. */
+const ROADS_LINE_OTHER_LAYER = 'roads-line-other';
 const ROADS_MAJOR_LABEL_LAYER = 'roads-label-major';
 const ROADS_REGIONAL_LABEL_LAYER = 'roads-label-regional';
 const ROADS_LOCAL_LABEL_LAYER = 'roads-label-local';
@@ -161,18 +163,18 @@ const ROUTE_OVERLAY_MIN_ZOOM = 6;
 const DRIVER_MOVE_DURATION_MS = 900;
 
 /**
- * Зуми появи категорій доріг: M/H — з 5 до 7, P/T — з 8,
- * районні S — з 10, межсельські L — з 11.
+ * Зуми появи підписів трас: P/T — з 8, M/H — з 5.
+ * Лінії доріг усіх класів (M/H/P/T/S/L + fallback) рендеряться за будь-якого зуму,
+ * щоб жодна з 11 629 ділянок не відсікалася і була клікабельною на карті.
  */
 const ZOOM_P_MIN = 8;
 const ZOOM_T_MIN = 8;
-const ZOOM_S_MIN = 10;
-const ZOOM_L_MIN = 11;
 
 /** Усі шари ліній доріг (використовуються для кліків, курсора й підсвічування). */
 const ROAD_LINE_LAYER_IDS = [
   ROADS_LINE_LAYERS.L,
   ROADS_LINE_LAYERS.S,
+  ROADS_LINE_OTHER_LAYER,
   ROADS_LINE_LAYERS.T,
   ROADS_LINE_LAYERS.P,
   ROADS_LINE_LAYERS.H,
@@ -390,6 +392,16 @@ function roadClassFilter(roadClass: keyof typeof ROADS_LINE_LAYERS): FilterSpeci
   return ['==', ['get', 'roadClass'], roadClass] as unknown as FilterSpecification;
 }
 
+const KNOWN_ROAD_CLASSES = ['M', 'H', 'P', 'T', 'S', 'L'] as const;
+
+/** Будь-який roadClass поза M/H/P/T/S/L (порожній, null або нестандартний). */
+function otherRoadClassFilter(): FilterSpecification {
+  return [
+    'all',
+    ...KNOWN_ROAD_CLASSES.map((roadClass) => ['!=', ['get', 'roadClass'], roadClass]),
+  ] as unknown as FilterSpecification;
+}
+
 /** Підпис траси малюємо лише для сегментів із реальним номером (не для місцевих доріг). */
 function hasRoadRefFilter(): FilterSpecification {
   return [
@@ -402,51 +414,79 @@ function hasRoadRefFilter(): FilterSpecification {
 
 interface RoadLineLayerStyle {
   id: string;
-  roadClass: keyof typeof ROADS_LINE_LAYERS;
+  filter: FilterSpecification;
   minzoom?: number;
   widthStops: ReadonlyArray<readonly [number, number]>;
   opacityStops?: ReadonlyArray<readonly [number, number]>;
 }
 
 /**
- * Лінії доріг за категоріями: на загальному масштабі видно лише магістралі
- * M/H, далі плавно з'являються регіональні P, а з наближенням — територіальні T.
+ * Лінії доріг за категоріями. Усі шари присутні на будь-якому зумі (без minzoom):
+ * на загальному масштабі місцеві дороги тонкі й напівпрозорі, а з наближенням
+ * стають яскравішими. Жоден сегмент не приховується фільтром за zoom.
  */
 const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
   {
     id: ROADS_LINE_LAYERS.L,
-    roadClass: 'L',
-    minzoom: ZOOM_L_MIN,
+    filter: roadClassFilter('L'),
     widthStops: [
-      [ZOOM_L_MIN, 2.5],
+      [4, 0.3],
+      [7, 0.5],
+      [10, 1.2],
+      [11, 2.5],
       [14, 3.2],
       [17, 4],
     ],
     opacityStops: [
-      [ZOOM_L_MIN, 0],
+      [4, 0.18],
+      [7, 0.3],
+      [10, 0.55],
+      [11, 0.8],
       [11.4, 0.95],
     ],
   },
   {
     id: ROADS_LINE_LAYERS.S,
-    roadClass: 'S',
-    minzoom: ZOOM_S_MIN,
+    filter: roadClassFilter('S'),
     widthStops: [
-      [ZOOM_S_MIN, 3],
+      [4, 0.35],
+      [7, 0.6],
+      [9, 1.4],
+      [10, 2.4],
       [14, 3.6],
       [17, 4.5],
     ],
     opacityStops: [
-      [ZOOM_S_MIN, 0],
+      [4, 0.2],
+      [7, 0.35],
+      [9, 0.6],
+      [10, 0.8],
       [10.4, 0.95],
     ],
   },
   {
-    id: ROADS_LINE_LAYERS.T,
-    roadClass: 'T',
-    minzoom: ZOOM_T_MIN,
+    id: ROADS_LINE_OTHER_LAYER,
+    filter: otherRoadClassFilter(),
     widthStops: [
-      [ZOOM_T_MIN, 0.4],
+      [4, 0.35],
+      [7, 0.6],
+      [10, 2],
+      [14, 3.2],
+      [17, 4],
+    ],
+    opacityStops: [
+      [4, 0.35],
+      [7, 0.55],
+      [10, 0.9],
+    ],
+  },
+  {
+    id: ROADS_LINE_LAYERS.T,
+    filter: roadClassFilter('T'),
+    widthStops: [
+      [4, 0.35],
+      [7, 0.8],
+      [8, 1.6],
       [8.6, 2.4],
       [10.3, 3.2],
       [11, 4],
@@ -454,30 +494,33 @@ const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
       [17, 6],
     ],
     opacityStops: [
-      [ZOOM_T_MIN, 0],
+      [4, 0.3],
+      [7, 0.5],
       [8.3, 0.95],
     ],
   },
   {
     id: ROADS_LINE_LAYERS.P,
-    roadClass: 'P',
-    minzoom: ZOOM_P_MIN,
+    filter: roadClassFilter('P'),
     widthStops: [
-      [ZOOM_P_MIN, 0.4],
+      [4, 0.35],
+      [7, 0.8],
       [8.4, 2.4],
       [9, 3],
       [12, 4.2],
       [16, 5],
     ],
     opacityStops: [
-      [ZOOM_P_MIN, 0],
+      [4, 0.3],
+      [7, 0.5],
       [8.3, 0.95],
     ],
   },
   {
     id: ROADS_LINE_LAYERS.H,
-    roadClass: 'H',
+    filter: roadClassFilter('H'),
     widthStops: [
+      [4, 2.6],
       [5, 3],
       [7, 3.5],
       [9, 4],
@@ -487,8 +530,9 @@ const ROAD_LINE_STYLES: ReadonlyArray<RoadLineLayerStyle> = [
   },
   {
     id: ROADS_LINE_LAYERS.M,
-    roadClass: 'M',
+    filter: roadClassFilter('M'),
     widthStops: [
+      [4, 3],
       [5, 3.4],
       [7, 4],
       [9, 4.6],
@@ -595,7 +639,9 @@ function addBaseLayers(map: MapLibreMap): void {
     1,
   ] as unknown as ExpressionSpecification;
 
-  map.addSource(ROADS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  // tolerance: 0 вимикає спрощення ліній у тайлах GeoJSON-джерела: інакше короткі
+  // місцеві ділянки (~1.5 км) на загальному масштабі згорталися й не рендерилися.
+  map.addSource(ROADS_SOURCE, { type: 'geojson', data: EMPTY_DATA, tolerance: 0 });
   map.addSource(ROUTES_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ROUTE_QUALITY_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(CAMERAS_SOURCE, {
@@ -629,7 +675,7 @@ function addBaseLayers(map: MapLibreMap): void {
       id: style.id,
       type: 'line',
       source: ROADS_SOURCE,
-      filter: roadClassFilter(style.roadClass),
+      filter: style.filter,
       ...(style.minzoom !== undefined ? { minzoom: style.minzoom } : {}),
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
@@ -2173,7 +2219,9 @@ export default function MapCanvas({
     let cancelled = false;
     fetchStartedRef.current = true;
 
-    fetch('/roads.geojson', { cache: 'no-store' })
+    // ?v=11629 змушує навіть старий Service Worker (stale-while-revalidate) не віддавати
+    // закешовану попередню версію файлу, доки новий SW не активується.
+    fetch('/roads.geojson?v=11629', { cache: 'no-store' })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return (await response.json()) as unknown;

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ChevronLeft, ChevronRight, MapPin, Search, X } from 'lucide-react';
 import RatingStars from '@/components/RatingStars';
 import type {
-  LocalRoadSegment,
+  CatalogRoadSegment,
   RoadCategoryGroup,
   RoadCategoryKey,
   RoadSummary,
@@ -14,13 +14,21 @@ import type {
 interface RoadsCatalogClientProps {
   groups: RoadCategoryGroup[];
   totalRoads: number;
-  localSegments: LocalRoadSegment[];
+  segments: CatalogRoadSegment[];
+  totalSegments: number;
   totalLocalSegments: number;
 }
 
-type FilterKey = 'all' | RoadCategoryKey | 'local';
+type FilterKey = 'all' | RoadCategoryKey | 'local' | 'segments';
 
-const LOCAL_PAGE_SIZE = 30;
+const PAGE_SIZE = 50;
+
+const LATIN_REF_FIRST_LETTER: Record<string, string> = {
+  m: 'м',
+  h: 'н',
+  p: 'р',
+  t: 'т',
+};
 
 function pluralize(count: number, forms: readonly [string, string, string]): string {
   const mod10 = count % 10;
@@ -30,68 +38,89 @@ function pluralize(count: number, forms: readonly [string, string, string]): str
   return forms[2];
 }
 
+/** Нормалізує запит: lower-case + латинські M/H/P/T на початку номера → М/Н/Р/Т. */
+function normalizeQuery(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^([mhpt])(?=[-\s\d])/, (letter) => LATIN_REF_FIRST_LETTER[letter] ?? letter);
+}
+
 function matchesQuery(road: RoadSummary, query: string): boolean {
   if (!query) return true;
-  const haystack = `${road.ref} ${road.name} ${road.categoryLabel} ${road.statusLabel}`.toLowerCase();
+  const haystack =
+    `${road.ref} ${road.name} ${road.categoryLabel} ${road.statusLabel}`.toLowerCase();
   return haystack.includes(query);
 }
 
-function matchesLocalQuery(segment: LocalRoadSegment, query: string): boolean {
+function matchesSegmentQuery(segment: CatalogRoadSegment, query: string): boolean {
   if (!query) return true;
-  const haystack = `${segment.name} ${segment.categoryLabel} ${segment.roadClass}`.toLowerCase();
+  const haystack =
+    `${segment.id} ${segment.ref} ${segment.roadRef} ${segment.name} ${segment.categoryLabel} ${segment.roadClass}`.toLowerCase();
   return haystack.includes(query);
 }
 
 export default function RoadsCatalogClient({
   groups,
   totalRoads,
-  localSegments,
+  segments,
+  totalSegments,
   totalLocalSegments,
 }: RoadsCatalogClientProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterKey>('all');
-  const [localPage, setLocalPage] = useState(0);
+  const [page, setPage] = useState(0);
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const showLocal = filter === 'local' || normalizedQuery.length > 0;
+  const normalizedQuery = normalizeQuery(query);
+  const isSegmentTab = filter === 'local' || filter === 'segments';
+
+  const localSegments = useMemo(
+    () => segments.filter((segment) => !segment.roadRef),
+    [segments],
+  );
 
   const filteredGroups = useMemo(
     () =>
       groups.map((group) => ({
         ...group,
-        roads: group.roads.filter((road) => {
-          if (filter === 'local') return false;
-          if (filter !== 'all' && group.key !== filter) return false;
-          return matchesQuery(road, normalizedQuery);
-        }),
+        roads: isSegmentTab
+          ? []
+          : group.roads.filter((road) => {
+              if (filter !== 'all' && group.key !== filter) return false;
+              return matchesQuery(road, normalizedQuery);
+            }),
       })),
-    [groups, filter, normalizedQuery],
+    [groups, filter, normalizedQuery, isSegmentTab],
   );
 
-  const localMatches = useMemo(() => {
-    if (!showLocal) return [];
-    if (!normalizedQuery) return localSegments;
-    return localSegments.filter((segment) => matchesLocalQuery(segment, normalizedQuery));
-  }, [localSegments, normalizedQuery, showLocal]);
-
-  const visibleRoadsCount = useMemo(
+  const matchedRoadsCount = useMemo(
     () => filteredGroups.reduce((sum, group) => sum + group.roads.length, 0),
     [filteredGroups],
   );
-  const visibleCount = visibleRoadsCount + (showLocal ? localMatches.length : 0);
 
-  const maxLocalPage = Math.max(0, Math.ceil(localMatches.length / LOCAL_PAGE_SIZE) - 1);
-  const currentLocalPage = Math.min(localPage, maxLocalPage);
-  const pagedLocalSegments = useMemo(
-    () =>
-      localMatches.slice(
-        currentLocalPage * LOCAL_PAGE_SIZE,
-        currentLocalPage * LOCAL_PAGE_SIZE + LOCAL_PAGE_SIZE,
-      ),
-    [localMatches, currentLocalPage],
+  // Наскрізний пошук по всьому масиву з 11 629 ділянок: на вкладках місцевих —
+  // лише S/L, на вкладці «Усі ділянки» та під час пошуку з інших вкладок — усі.
+  const segmentMatches = useMemo(() => {
+    let source: CatalogRoadSegment[];
+    if (filter === 'local') source = localSegments;
+    else if (filter === 'segments') source = segments;
+    else if (normalizedQuery) source = segments;
+    else return [];
+
+    if (!normalizedQuery) return source;
+    return source.filter((segment) => matchesSegmentQuery(segment, normalizedQuery));
+  }, [filter, localSegments, segments, normalizedQuery]);
+
+  const visibleCount = matchedRoadsCount + segmentMatches.length;
+
+  const maxPage = Math.max(0, Math.ceil(segmentMatches.length / PAGE_SIZE) - 1);
+  const currentPage = Math.min(page, maxPage);
+  const pagedSegments = useMemo(
+    () => segmentMatches.slice(currentPage * PAGE_SIZE, currentPage * PAGE_SIZE + PAGE_SIZE),
+    [segmentMatches, currentPage],
   );
-  const localRangeFrom = localMatches.length === 0 ? 0 : currentLocalPage * LOCAL_PAGE_SIZE + 1;
-  const localRangeTo = Math.min(localMatches.length, (currentLocalPage + 1) * LOCAL_PAGE_SIZE);
+  const rangeFrom = segmentMatches.length === 0 ? 0 : currentPage * PAGE_SIZE + 1;
+  const rangeTo = Math.min(segmentMatches.length, (currentPage + 1) * PAGE_SIZE);
 
   const tabs: Array<{ key: FilterKey; label: string; count: number }> = [
     { key: 'all', label: 'Усі траси', count: totalRoads },
@@ -101,25 +130,40 @@ export default function RoadsCatalogClient({
       count: group.roads.length,
     })),
     { key: 'local', label: 'Місцеві дороги', count: totalLocalSegments },
+    { key: 'segments', label: 'Усі ділянки', count: totalSegments },
   ];
 
   const handleQueryChange = (value: string) => {
     setQuery(value);
-    setLocalPage(0);
+    setPage(0);
   };
 
   const handleFilterChange = (nextFilter: FilterKey) => {
     setFilter(nextFilter);
-    setLocalPage(0);
+    setPage(0);
   };
 
   const resetFilters = () => {
     setQuery('');
     setFilter('all');
-    setLocalPage(0);
+    setPage(0);
   };
 
   const nothingFound = visibleCount === 0;
+
+  const segmentSectionTitle =
+    filter === 'local'
+      ? 'Місцеві та міжсільські дороги (S, L)'
+      : filter === 'segments'
+        ? 'Усі ділянки доріг України (M, H, P, T, S, L)'
+        : `Знайдені ділянки серед усіх ${totalSegments.toLocaleString('uk-UA')}`;
+
+  const segmentSectionDescription =
+    filter === 'local'
+      ? 'Ділянки районних (secondary) і міжсільських (tertiary) доріг без номера — по ~1.5 км, із назвою за найближчим населеним пунктом. Натисніть «Показати на карті», щоб відкрити й оцінити саме цей відрізок.'
+      : filter === 'segments'
+        ? `Повний перелік усіх ${totalSegments.toLocaleString('uk-UA')} ділянок із public/roads.geojson — номерні траси та місцеві дороги. На сторінці показано ${PAGE_SIZE} записів, решта доступна через пагінацію та пошук.`
+        : `Пошук виконано по всьому масиву з ${totalSegments.toLocaleString('uk-UA')} ділянок (номерні та місцеві), а не лише по поточній сторінці.`;
 
   return (
     <div>
@@ -183,19 +227,24 @@ export default function RoadsCatalogClient({
 
         <p className="mt-3 text-xs text-slate-400" aria-live="polite">
           {filter === 'local'
-            ? `Знайдено ${localMatches.length.toLocaleString('uk-UA')} ${pluralize(
-                localMatches.length,
+            ? `Знайдено ${segmentMatches.length.toLocaleString('uk-UA')} ${pluralize(
+                segmentMatches.length,
                 ['місцеву ділянку', 'місцеві ділянки', 'місцевих ділянок'],
               )}`
-            : normalizedQuery
-              ? `Знайдено ${visibleCount.toLocaleString('uk-UA')} ${pluralize(
-                  visibleCount,
-                  ['результат', 'результати', 'результатів'],
+            : filter === 'segments'
+              ? `Знайдено ${segmentMatches.length.toLocaleString('uk-UA')} ${pluralize(
+                  segmentMatches.length,
+                  ['ділянку', 'ділянки', 'ділянок'],
                 )}`
-              : `Знайдено ${visibleCount.toLocaleString('uk-UA')} ${pluralize(
-                  visibleCount,
-                  ['трасу', 'траси', 'трас'],
-                )}`}
+              : normalizedQuery
+                ? `Знайдено ${visibleCount.toLocaleString('uk-UA')} ${pluralize(
+                    visibleCount,
+                    ['результат', 'результати', 'результатів'],
+                  )}`
+                : `Знайдено ${visibleCount.toLocaleString('uk-UA')} ${pluralize(
+                    visibleCount,
+                    ['трасу', 'траси', 'трас'],
+                  )}`}
           {normalizedQuery ? ` за запитом «${query.trim()}»` : ''}.
         </p>
       </div>
@@ -220,7 +269,7 @@ export default function RoadsCatalogClient({
         </div>
       ) : (
         <div className="mt-8 space-y-10">
-          {filter !== 'local' &&
+          {!isSegmentTab &&
             filteredGroups.map((group) => {
               if (group.roads.length === 0) return null;
               return (
@@ -298,40 +347,54 @@ export default function RoadsCatalogClient({
               );
             })}
 
-          {showLocal && localMatches.length > 0 && (
-            <section aria-labelledby="category-local">
+          {segmentMatches.length > 0 && (
+            <section aria-labelledby="category-segments">
               <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
                 <div>
                   <h2
-                    id="category-local"
+                    id="category-segments"
                     className="text-xl font-extrabold tracking-tight text-white sm:text-2xl"
                   >
-                    Місцеві та міжсільські дороги (S, L)
+                    {segmentSectionTitle}
                   </h2>
                   <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-400">
-                    Ділянки районних (secondary) і міжсільських (tertiary) доріг без номера — по
-                    ~1.5 км, із назвою за найближчим населеним пунктом. Натисніть «Показати на
-                    карті», щоб відкрити й оцінити саме цей відрізок.
+                    {segmentSectionDescription}
                   </p>
                 </div>
                 <span className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-bold text-slate-300">
-                  {localMatches.length.toLocaleString('uk-UA')}{' '}
-                  {pluralize(localMatches.length, ['ділянка', 'ділянки', 'ділянок'])}
+                  {segmentMatches.length.toLocaleString('uk-UA')}{' '}
+                  {pluralize(segmentMatches.length, ['ділянка', 'ділянки', 'ділянок'])}
                 </span>
               </div>
 
               <ul className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/50">
-                <li className="hidden grid-cols-[minmax(0,1fr)_170px_110px_170px] items-center gap-3 border-b border-slate-800 bg-slate-900/80 px-4 py-2.5 text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500 md:grid">
+                <li className="hidden grid-cols-[112px_minmax(0,1fr)_170px_110px_170px] items-center gap-3 border-b border-slate-800 bg-slate-900/80 px-4 py-2.5 text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500 md:grid">
+                  <span>Номер</span>
                   <span>Ділянка</span>
                   <span>Рейтинг</span>
                   <span>Відгуки</span>
                   <span className="text-right">Карта</span>
                 </li>
-                {pagedLocalSegments.map((segment) => (
+                {pagedSegments.map((segment) => (
                   <li
                     key={segment.id}
-                    className="grid grid-cols-1 gap-3 border-b border-slate-800/80 px-4 py-4 last:border-b-0 md:grid-cols-[minmax(0,1fr)_170px_110px_170px] md:items-center md:gap-3"
+                    className="grid grid-cols-1 gap-3 border-b border-slate-800/80 px-4 py-4 last:border-b-0 md:grid-cols-[112px_minmax(0,1fr)_170px_110px_170px] md:items-center md:gap-3"
                   >
+                    <div className="min-w-0">
+                      {segment.roadRef ? (
+                        <Link
+                          href={`/roads/${encodeURIComponent(segment.roadRef)}`}
+                          className="inline-flex w-fit items-center rounded-lg border border-sky-400/30 bg-sky-500/10 px-2.5 py-1 font-mono text-sm font-extrabold text-sky-300 transition hover:border-sky-400/60 hover:bg-sky-500/20"
+                        >
+                          {segment.roadRef}
+                        </Link>
+                      ) : (
+                        <span className="inline-flex w-fit items-center rounded-lg border border-slate-700 bg-slate-950/50 px-2.5 py-1 text-[11px] font-bold text-slate-400">
+                          Без номера
+                        </span>
+                      )}
+                    </div>
+
                     <div className="min-w-0">
                       <p className="text-sm font-bold leading-snug text-slate-100">
                         {segment.name}
@@ -367,30 +430,30 @@ export default function RoadsCatalogClient({
                 ))}
               </ul>
 
-              {localMatches.length > LOCAL_PAGE_SIZE && (
+              {segmentMatches.length > PAGE_SIZE && (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-slate-400" aria-live="polite">
-                    Показано {localRangeFrom.toLocaleString('uk-UA')}–
-                    {localRangeTo.toLocaleString('uk-UA')} з{' '}
-                    {localMatches.length.toLocaleString('uk-UA')}
+                    Показано {rangeFrom.toLocaleString('uk-UA')}–
+                    {rangeTo.toLocaleString('uk-UA')} з{' '}
+                    {segmentMatches.length.toLocaleString('uk-UA')}
                   </p>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setLocalPage(Math.max(0, currentLocalPage - 1))}
-                      disabled={currentLocalPage === 0}
+                      onClick={() => setPage(Math.max(0, currentPage - 1))}
+                      disabled={currentPage === 0}
                       className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/50 px-3.5 py-1.5 text-xs font-bold text-slate-300 transition hover:border-slate-500 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                       Назад
                     </button>
                     <span className="text-xs font-bold text-slate-300">
-                      {currentLocalPage + 1} / {maxLocalPage + 1}
+                      {currentPage + 1} / {maxPage + 1}
                     </span>
                     <button
                       type="button"
-                      onClick={() => setLocalPage(Math.min(maxLocalPage, currentLocalPage + 1))}
-                      disabled={currentLocalPage >= maxLocalPage}
+                      onClick={() => setPage(Math.min(maxPage, currentPage + 1))}
+                      disabled={currentPage >= maxPage}
                       className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/50 px-3.5 py-1.5 text-xs font-bold text-slate-300 transition hover:border-slate-500 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Далі

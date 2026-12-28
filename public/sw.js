@@ -13,7 +13,7 @@
  * застосунок має сам показати українське повідомлення про помилку, коли мережі немає.
  */
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 const STATIC_CACHE = `vialy-static-${VERSION}`;
 const TILES_CACHE = 'map-tiles-cache';
 
@@ -199,6 +199,32 @@ function handleStaleWhileRevalidate(event, request, cacheName) {
   );
 }
 
+/**
+ * Network-first для /roads.geojson: свіжі дані важливіші за швидкість, тому
+ * онлайн завжди віддаємо актуальну мережу (і оновлюємо кеш), а офлайн — копію.
+ */
+function handleNetworkFirst(event, request, cacheName) {
+  const requestUrl = new URL(request.url);
+  const cacheKeyWithoutQuery = requestUrl.origin + requestUrl.pathname;
+  event.respondWith(
+    (async () => {
+      try {
+        const response = await fetchAndCache(request, cacheName);
+        if (response && response.ok) return response;
+        const cache = await caches.open(cacheName);
+        const cached =
+          (await cache.match(request)) ?? (await cache.match(cacheKeyWithoutQuery));
+        return cached ?? response;
+      } catch {
+        const cache = await caches.open(cacheName);
+        const cached =
+          (await cache.match(request)) ?? (await cache.match(cacheKeyWithoutQuery));
+        return cached ?? new Response('', { status: 504, statusText: 'Offline' });
+      }
+    })(),
+  );
+}
+
 /** Тайли карти: cache-first з фоновим оновленням і лімітом у 200 записів. */
 function handleTileRequest(event) {
   const request = event.request;
@@ -346,6 +372,11 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     handleNavigationRequest(event);
+    return;
+  }
+
+  if (url.origin === self.location.origin && url.pathname === '/roads.geojson') {
+    handleNetworkFirst(event, request, STATIC_CACHE);
     return;
   }
 

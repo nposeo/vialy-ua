@@ -92,7 +92,8 @@ async function CatalogContent() {
       <RoadsCatalogClient
         groups={catalog.groups}
         totalRoads={catalog.totalRoads}
-        localSegments={catalog.localSegments}
+        segments={catalog.segments}
+        totalSegments={catalog.totalSegments}
         totalLocalSegments={catalog.totalLocalSegments}
       />
     </div>
