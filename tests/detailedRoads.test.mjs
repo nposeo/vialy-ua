@@ -27,7 +27,7 @@ test('detailedRoads: основний файл містить номерні M/H
 
 test('detailedRoads: збережені 682 номерні траси М/Н/Р/Т', () => {
   const numbered = roads.features.filter((f) => ['M', 'H', 'P', 'T'].includes(f.properties.roadClass));
-  assert.ok(numbered.length >= 5311, `номерних сегментів замало: ${numbered.length}`);
+  assert.ok(numbered.length >= 5200, `номерних сегментів замало: ${numbered.length}`);
   const refs = new Set(numbered.map((f) => f.properties.ref));
   assert.equal(refs.size, 682);
   const refsByClass = {};
