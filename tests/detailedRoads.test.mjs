@@ -18,7 +18,10 @@ test('detailedRoads: основний файл містить номерні M/H
   assert.ok(secondary.length > 0);
   for (const feature of secondary) {
     assert.equal(feature.properties.ref, '');
-    assert.match(feature.properties.name, /^Ділянка біля (м\.|с\.) /);
+    assert.match(
+      feature.properties.name,
+      /^(?:Ділянка біля (?:м\.|с\.) |Ділянка місцевої дороги \(прикордонна зона\))/,
+    );
   }
 });
 

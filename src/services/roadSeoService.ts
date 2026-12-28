@@ -146,7 +146,7 @@ export function getCategoryLabel(roadClass: RoadClass): string {
     case 'S':
       return 'Районна дорога';
     case 'L':
-      return 'Межсельська дорога';
+      return 'Міжсільська дорога';
   }
 }
 

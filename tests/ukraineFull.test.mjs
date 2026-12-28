@@ -67,7 +67,10 @@ test('ukraineFull: S покриває всю країну, назви за на�
   assert.ok(secondary.length > 467, 'S-дороги не розширено на всю країну');
   for (const feature of secondary) {
     assert.equal(feature.properties.ref, '');
-    assert.match(feature.properties.name, /^Ділянка біля (м\.|с\.) /);
+    assert.match(
+      feature.properties.name,
+      /^(?:Ділянка біля (?:м\.|с\.) |Ділянка місцевої дороги \(прикордонна зона\))/,
+    );
   }
   let minLng = Infinity;
   let maxLng = -Infinity;
@@ -97,7 +100,10 @@ test('ukraineFull: L-дороги розбиті на чанки 1°×1° і п�
   for (const feature of features) {
     assert.equal(feature.properties.roadClass, 'L');
     assert.equal(feature.properties.ref, '');
-    assert.match(feature.properties.name, /^Ділянка біля (м\.|с\.) /);
+    assert.match(
+      feature.properties.name,
+      /^(?:Ділянка біля (?:м\.|с\.) |Ділянка місцевої дороги \(прикордонна зона\))/,
+    );
     assert.ok(!chunkIds.has(feature.properties.id), `дубль L id ${feature.properties.id}`);
     chunkIds.add(feature.properties.id);
   }
@@ -150,6 +156,32 @@ test('ukraineFull: roads_index.json легкий і відповідає осн�
     assert.ok(['M', 'H', 'P', 'T', 'S'].includes(entry.roadClass));
   }
   assert.equal(indexIds.size, mainIds.size, 'roads_index.json не покриває всі основні ділянки');
+});
+
+test('ukraineFull: назви очищені від Mojibake та латинських прикордонних сіл', () => {
+  const chunks = readChunks();
+  const allNames = [
+    ...roads.features.map((f) => f.properties.name),
+    ...JSON.parse(readFileSync(indexPath, 'utf8')).map((e) => e.name),
+    ...[...chunks.values()].flat().map((f) => f.properties.name),
+  ];
+  assert.ok(allNames.length > 0);
+  const leadRe = /ІЖ|Å‚|Ã³|Å›|È™|Å„|Å¼|Åš/u;
+  const borderNeutral = 'Ділянка місцевої дороги (прикордонна зона)';
+  for (const name of allNames) {
+    assert.ok(!leadRe.test(name), `залишок Mojibake в назві: ${name}`);
+    const match = name.match(/^Ділянка біля (?:м|с|смт)\.\s+(.+)$/u);
+    if (match) {
+      assert.ok(
+        /[А-Яа-яІіЇїЄєҐґЁё]/.test(match[1]),
+        `латинська назва населеного пункту не замінена: ${name}`,
+      );
+    }
+  }
+  assert.ok(
+    allNames.includes(borderNeutral),
+    'прикордонні латинські назви мають бути замінені на нейтральну українську',
+  );
 });
 
 test('ukraineFull: локальні чанки легкі та рівномірні', () => {

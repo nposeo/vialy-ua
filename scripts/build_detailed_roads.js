@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- локальний CLI-скрипт працює на Node.js CommonJS */
 /**
  * Детальна мережа доріг України: магістральні/регіональні траси (М/Н/Р/Т)
- * та районні й межсельські дороги (secondary/tertiary) без номерів.
+ * та районні й міжсільські дороги (secondary/tertiary) без номерів.
  *
  * Вхід:  raw_roads.geojson, raw_places.geojson (у корені проєкту)
  * Вихід: public/roads.geojson

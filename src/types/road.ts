@@ -8,7 +8,7 @@ export type LngLatTuple = [number, number];
 
 /**
  * Категорія української траси: магістральна (M), національна (H), регіональна (P),
- * територіальна (T), районна без номера (S, secondary) та межсельська (L, tertiary).
+ * територіальна (T), районна без номера (S, secondary) та міжсільська (L, tertiary).
  */
 export type RoadClass = 'M' | 'H' | 'P' | 'T' | 'S' | 'L';
 

@@ -42,7 +42,7 @@ const SEGMENT_CLASS_LABELS: Record<string, string> = {
   P: 'Регіональна дорога',
   T: 'Територіальна дорога',
   S: 'Районна дорога',
-  L: 'Межсельська дорога',
+  L: 'Міжсільська дорога',
 };
 
 const SEGMENT_DEFAULT_RATINGS: Record<string, number> = {
