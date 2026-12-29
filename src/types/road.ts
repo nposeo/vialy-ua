@@ -158,6 +158,12 @@ export interface RouteMetrics {
   matchedRoads: MatchedRoad[];
 }
 
+/** Перекритий міст, через який проходить маршрут (етап 17). */
+export interface RouteClosedBridge {
+  id: string;
+  name: string;
+}
+
 export interface RouteAlternative {
   id: string;
   geometry: LineString;
@@ -171,6 +177,8 @@ export interface RouteAlternative {
   events: RoadEvent[];
   /** АЗС і шиномонтажі в радіусі 250 м від лінії маршруту (етап 12). */
   pois: RoutePoi[];
+  /** Перекриті мости в радіусі 100 м від лінії маршруту (етап 17). */
+  closedBridges: RouteClosedBridge[];
   metrics: RouteMetrics;
 }
 

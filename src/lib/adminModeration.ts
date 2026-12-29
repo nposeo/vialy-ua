@@ -89,6 +89,18 @@ export interface RoadRatingOverride {
   reportsCount: number;
 }
 
+export const ADMIN_BRIDGE_INDICATORS = [
+  'right_bank',
+  'left_bank',
+  'public_transport',
+  'metro',
+  'pedestrian',
+] as const;
+export type AdminBridgeIndicator = (typeof ADMIN_BRIDGE_INDICATORS)[number];
+
+export const ADMIN_BRIDGE_STATUSES = ['open', 'restricted', 'closed'] as const;
+export type AdminBridgeStatus = (typeof ADMIN_BRIDGE_STATUSES)[number] | 'none';
+
 export type ParsedAdminAction =
   | { ok: true; action: 'delete_report'; id: number }
   | { ok: true; action: 'delete_event'; id: number }
@@ -98,6 +110,15 @@ export type ParsedAdminAction =
       roadId: string;
       rating: number;
       reportsCount: number;
+    }
+  | {
+      ok: true;
+      action: 'update_bridge';
+      bridgeId: string;
+      indicator: AdminBridgeIndicator | null;
+      status: AdminBridgeStatus | null;
+      /** undefined — поле коментаря не передавали; null — очистити коментар. */
+      comment: string | null | undefined;
     }
   | { ok: false; error: string };
 
@@ -264,7 +285,12 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
 
   const rawAction = payload.action ?? payload.type;
   const action = typeof rawAction === 'string' ? rawAction.trim() : '';
-  if (action !== 'delete_report' && action !== 'delete_event' && action !== 'update_road') {
+  if (
+    action !== 'delete_report' &&
+    action !== 'delete_event' &&
+    action !== 'update_road' &&
+    action !== 'update_bridge'
+  ) {
     return { ok: false, error: 'Невідома дія адмін-панелі.' };
   }
 
@@ -278,6 +304,62 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
     const id = parsePositiveId(payload.id ?? payload.eventId);
     if (id === null) return { ok: false, error: 'Некоректний ідентифікатор події.' };
     return { ok: true, action, id };
+  }
+
+  if (action === 'update_bridge') {
+    const rawBridgeId = payload.bridgeId ?? payload.bridge_id;
+    const bridgeId = typeof rawBridgeId === 'string' ? rawBridgeId.trim() : '';
+    if (!bridgeId) {
+      return { ok: false, error: 'Не вказано міст.' };
+    }
+
+    let indicator: AdminBridgeIndicator | null = null;
+    let status: AdminBridgeStatus | null = null;
+    const rawIndicator = payload.indicator;
+    const rawStatus = payload.status;
+
+    if (rawIndicator !== undefined || rawStatus !== undefined) {
+      if (
+        typeof rawIndicator !== 'string' ||
+        !(ADMIN_BRIDGE_INDICATORS as readonly string[]).includes(rawIndicator)
+      ) {
+        return { ok: false, error: 'Невідомий індикатор мосту.' };
+      }
+      indicator = rawIndicator as AdminBridgeIndicator;
+
+      if (typeof rawStatus !== 'string') {
+        return { ok: false, error: 'Некоректний статус мосту.' };
+      }
+      const allowsNone = indicator === 'metro' || indicator === 'pedestrian';
+      const allowedStatuses: readonly string[] = allowsNone
+        ? [...ADMIN_BRIDGE_STATUSES, 'none']
+        : ADMIN_BRIDGE_STATUSES;
+      if (!allowedStatuses.includes(rawStatus)) {
+        return { ok: false, error: 'Некоректний статус мосту.' };
+      }
+      status = rawStatus as AdminBridgeStatus;
+    }
+
+    let comment: string | null | undefined = undefined;
+    if (payload.comment !== undefined) {
+      if (payload.comment === null) {
+        comment = null;
+      } else if (typeof payload.comment === 'string') {
+        const trimmed = payload.comment.trim();
+        if (trimmed.length > 200) {
+          return { ok: false, error: 'Коментар не може бути довшим за 200 символів.' };
+        }
+        comment = trimmed.length > 0 ? trimmed : null;
+      } else {
+        return { ok: false, error: 'Некоректний коментар.' };
+      }
+    }
+
+    if (!indicator && comment === undefined) {
+      return { ok: false, error: 'Не вказано зміни для мосту.' };
+    }
+
+    return { ok: true, action, bridgeId, indicator, status, comment };
   }
 
   const rawRoadId = payload.roadId ?? payload.road_id;

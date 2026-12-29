@@ -58,6 +58,7 @@ import {
   type RouteMode,
 } from '@/types/road';
 import { formatRouteEventsWarning } from '@/types/event';
+import { formatClosedBridgesRouteWarning } from '@/types/bridge';
 import type { PoiType, RoutePoi } from '@/types/poi';
 
 interface SearchPanelProps {
@@ -445,6 +446,7 @@ function RouteSummary({
   const filteredPois =
     poiFilter === 'all' ? routePois : routePois.filter((poi) => poi.type === poiFilter);
   const eventsWarning = formatRouteEventsWarning(routeEvents);
+  const closedBridgesWarning = formatClosedBridgesRouteWarning(route.closedBridges ?? []);
   const distanceKm = getRouteDistanceKm(route);
   const fastDistanceKm = fastRoute ? getRouteDistanceKm(fastRoute) : null;
   const fuelCost = calculateFuelCost(distanceKm, fuelSettings);
@@ -488,6 +490,15 @@ function RouteSummary({
         <span aria-hidden="true">•</span>
         <span className="font-bold text-emerald-700">{formatFuelCost(fuelCost)}</span>
       </p>
+
+      {closedBridgesWarning && (
+        <div
+          role="alert"
+          className="mt-2 rounded-lg border-2 border-red-300 bg-red-50 px-2.5 py-2 text-[11px] font-extrabold leading-snug text-red-700"
+        >
+          {closedBridgesWarning}
+        </div>
+      )}
 
       {eventsWarning && (
         <div

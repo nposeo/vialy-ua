@@ -14,6 +14,7 @@ import {
   normalizePoiCoordinates,
 } from '@/lib/pois';
 import type { CameraFeature, RouteCamera } from '@/types/camera';
+import { isBridgeClosed, type Bridge } from '@/types/bridge';
 import {
   ROAD_EVENT_ROUTE_RADIUS_KM,
   isRoadEventActive,
@@ -26,6 +27,7 @@ import type {
   MatchedRoad,
   RoadFeature,
   RouteAlternative,
+  RouteClosedBridge,
   RouteMode,
 } from '@/types/road';
 
@@ -751,6 +753,31 @@ function findEventsOnRoute(
  * і накопичує середній рейтинг та штрафний час. Також збирає камери автофіксації
  * в радіусі 50 м від лінії маршруту та активні події в радіусі 100 м.
  */
+/** Радіус, у межах якого перекритий міст вважається таким, що на маршруті (100 м). */
+const BRIDGE_MATCH_RADIUS_KM = 0.1;
+
+/**
+ * Знаходить перекриті мости в радіусі 100 м від лінії маршруту.
+ * Точна відстань перевіряється через @turf/turf `pointToLineDistance`.
+ */
+function findClosedBridgesOnRoute(
+  routeLine: Feature<LineString>,
+  bridges: readonly Bridge[],
+): RouteClosedBridge[] {
+  if (bridges.length === 0) return [];
+
+  const matches: RouteClosedBridge[] = [];
+  for (const bridge of bridges) {
+    if (!isBridgeClosed(bridge)) continue;
+    const bridgePoint = point([bridge.lng, bridge.lat]);
+    const distanceKm = pointToLineDistance(bridgePoint, routeLine, { units: 'kilometers' });
+    if (distanceKm <= BRIDGE_MATCH_RADIUS_KM) {
+      matches.push({ id: bridge.id, name: bridge.name });
+    }
+  }
+  return matches;
+}
+
 function evaluateRoute(
   route: OsrmRoute,
   index: RoadIndex,
@@ -758,6 +785,7 @@ function evaluateRoute(
   cameras: CameraFeature[],
   events: readonly RoadEvent[] = [],
   pois: readonly PoiFeature[] = [],
+  bridges: readonly Bridge[] = [],
 ): RouteAlternative {
   const coordinates = route.geometry.coordinates;
   const routeLine = lineString(coordinates);
@@ -766,6 +794,7 @@ function evaluateRoute(
   const geometricKm = cumulative[cumulative.length - 1];
   const routeGeometryIndex = buildRouteGeometryIndex(coordinates, cumulative);
   const eventsOnRoute = findEventsOnRoute(routeLine, events);
+  const closedBridgesOnRoute = findClosedBridgesOnRoute(routeLine, bridges);
   const poisOnRoute =
     pois.length > 0 ? findPoisOnRouteIndexed(routeGeometryIndex, pois) : [];
   const camerasOnRoute =
@@ -816,6 +845,7 @@ function evaluateRoute(
     cameras: camerasOnRoute,
     events: eventsOnRoute,
     pois: poisOnRoute,
+    closedBridges: closedBridgesOnRoute,
     metrics: {
       avgRating:
         ratedDistanceKm > 0 ? Math.round((weightedRating / ratedDistanceKm) * 100) / 100 : 0,
@@ -838,6 +868,7 @@ export async function buildRouteAlternatives(
   roads: RoadFeature[],
   cameras: CameraFeature[] = [],
   events: RoadEvent[] = [],
+  bridges: readonly Bridge[] = [],
   signal?: AbortSignal,
 ): Promise<RouteAlternative[]> {
   const [rawRoutes, pois] = await Promise.all([
@@ -856,7 +887,7 @@ export async function buildRouteAlternatives(
   const index = buildRoadIndex(preparedRoads);
 
   return rawRoutes.map((route, routeIndex) =>
-    evaluateRoute(route, index, `route-${routeIndex}`, cameras, events, pois),
+    evaluateRoute(route, index, `route-${routeIndex}`, cameras, events, pois, bridges),
   );
 }
 
@@ -870,6 +901,7 @@ export function recalculateRouteMetrics(
   roads: RoadFeature[],
   cameras: CameraFeature[] = [],
   events: RoadEvent[] = [],
+  bridges: readonly Bridge[] = [],
   pois: readonly PoiFeature[] = getCachedPois(),
 ): RouteAlternative[] {
   if (routes.length === 0) return routes;
@@ -894,6 +926,7 @@ export function recalculateRouteMetrics(
       cameras,
       events,
       pois,
+      bridges,
     ),
   );
 }

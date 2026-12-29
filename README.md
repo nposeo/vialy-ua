@@ -56,12 +56,13 @@ TELEGRAM_WEBHOOK_URL=<необов'язкова явна HTTPS-адреса webh
 - `TELEGRAM_WEBHOOK_SECRET` — необов'язковий секрет: якщо задано, webhook приймає лише запити із заголовком `X-Telegram-Bot-Api-Secret-Token`, а Telegram отримує його під час `setWebhook`.
 - `TELEGRAM_WEBHOOK_URL` — необов'язкова явна HTTPS-адреса webhook; за замовчуванням `/api/telegram/setup` формує `${NEXT_PUBLIC_SITE_URL}/api/telegram/webhook` або використовує хост вхідного запиту.
 - Після налаштування змінних зареєструйте webhook одноразовим запитом `GET /api/telegram/setup?password=<ADMIN_PASSWORD>` (також приймає заголовок `x-admin-password`, Bearer-токен або cookie адміністратора) — ендпоінт викликає Telegram `setWebhook` і повертає JSON із результатом. Для продакшну потрібен публічний HTTPS-домен.
+- `CRON_SECRET` — необов'язковий секрет для `/api/bridges/sync` (етап 17). Vercel Cron автоматично надсилає `Authorization: Bearer <CRON_SECRET>`, також приймається заголовок `x-cron-secret` або cookie адміністратора. Розклад `*/5 * * * *` описано в `vercel.json`.
 - Якщо Supabase не налаштовано або ключі некоректні, застосунок працює в демо-режимі на оцінках із `roads.geojson`, показує попередження в легенді та вимикає надсилання відгуків.
 
 ### Налаштування Supabase
 
 1. Створіть безкоштовний проєкт на [supabase.com](https://supabase.com/).
-2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події), **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття), **`supabase/migrations/20261225_drive_mode.sql`** (етап 11 — режим «Детектор ям»: дробові оцінки в `road_reports`, таблиця `drive_sessions` і RPC `submit_drive_session`) **`supabase/migrations/20261227_road_paint.sql`** (етап 15 — режим «🖌️ Закрасити ділянку»: RPC `submit_road_paint` для пакетної оцінки ділянок) та **`supabase/migrations/20261228_telegram_subscriptions.sql`** (етап 16 — Telegram-бот: таблиця `telegram_subscriptions` для підписок на траси, закрита RLS і доступна лише через `service_role`). Усі міграції ідемпотентні; без міграції етапу 9 не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів), без міграції етапу 11 — пакетна публікація звітів поїздки, без міграції етапу 15 — збереження оцінки відрізка (`/api/reports/batch` поверне 503 із підказкою), а без міграції етапу 16 — підписки та сповіщення Telegram-бота. Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему. Те саме стосується `road_reports.rating` у міграції етапу 11: колонка конвертується у `numeric(3,2)`, щоб приймати оцінки `1.5`, `3.0`, `5.0`.
+2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події), **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття), **`supabase/migrations/20261225_drive_mode.sql`** (етап 11 — режим «Детектор ям»: дробові оцінки в `road_reports`, таблиця `drive_sessions` і RPC `submit_drive_session`) **`supabase/migrations/20261227_road_paint.sql`** (етап 15 — режим «🖌️ Закрасити ділянку»: RPC `submit_road_paint` для пакетної оцінки ділянок) **`supabase/migrations/20261228_telegram_subscriptions.sql`** (етап 16 — Telegram-бот: таблиця `telegram_subscriptions` для підписок на траси, закрита RLS і доступна лише через `service_role`) та **`supabase/migrations/20261230_bridges.sql`** (етап 17 — моніторинг мостів: таблиця `bridges` із 5 індикаторами, публічним SELECT через RLS та стартовими даними 6 мостів Києва й 6 мостів Дніпра). Усі міграції ідемпотентні; без міграції етапу 9 не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів), без міграції етапу 11 — пакетна публікація звітів поїздки, без міграції етапу 15 — збереження оцінки відрізка (`/api/reports/batch` поверне 503 із підказкою), без міграції етапу 16 — підписки та сповіщення Telegram-бота, а без міграції етапу 17 — маркери й статуси мостів. Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему. Те саме стосується `road_reports.rating` у міграції етапу 11: колонка конвертується у `numeric(3,2)`, щоб приймати оцінки `1.5`, `3.0`, `5.0`.
 3. Скопіюйте **Project URL** і **publishable/anon key** у `.env.local`.
 4. Перезапустіть `npm run dev`.
 
@@ -221,6 +222,12 @@ TELEGRAM_WEBHOOK_URL=<необов'язкова явна HTTPS-адреса webh
   - webhook `POST /api/telegram/webhook` приймає оновлення Telegram: `/start` показує українське привітання й можливості бота, deep-link `/start road_Н-31` одразу зберігає підписку в `telegram_subscriptions` і відповідає підтвердженням, текстове введення номера (`Н-08`, `M-05`) нормалізує латиницю `M/H/P/T` → `М/Н/Р/Т`, перевіряє наявність траси в `roads.geojson` і оформлює підписку (або пропонує inline-кнопку відписки, якщо вже підписано), `/list` показує активні підписки з кнопками **«❌ Відписатися від Н-31»**, натискання яких видаляє підписку;
   - тригери сповіщень виконуються асинхронно через `after()` і не затримують відповіді API: `POST /api/reports` після успішного `submit_road_report` сповіщає підписників траси про погіршення стану при оцінці `<= 2` або критичних тегах (`Ями`, `Ожеледиця`, `Ремонт дороги`, `Ями (авто-детектор)`), а `POST /api/events` для нових подій `ДТП`, `Ожеледиця`, `Ремонт`, `Небезпечна яма` знаходить найближчу трасу в радіусі **150 м** через `@turf/turf` і надсилає сповіщення з типом, коментарем і посиланням на карту;
   - `GET /api/telegram/setup` (захищений `ADMIN_PASSWORD`) викликає `setWebhook` для реєстрації вебхука; якщо Telegram повертає `403` під час розсилки (бот заблокований), підписка автоматично видаляється.
+- **Інтерактивний моніторинг статусу мостів** (етап 17):
+  - на карті відображаються помітні маркери мостів (🌉 + кольорова точка: 🟢 відкрито, 🟡 обмежено, 🔴 закрито); клік відкриває картку `BridgeDrawer` з 5 індикаторами: **➡️ На правий берег**, **⬅️ На лівий берег**, **🚌 Громадський транспорт**, **🚇 Метро** (приховується, якщо `metro === 'none'`), **🚶 Піший прохід** (приховується, якщо `pedestrian === 'none'`), а також причиною/коментарем, часом останнього оновлення та кнопкою **«Повідомити про зміну»** (швидкий репорт водія через `POST /api/bridges/report`, honeypot і rate limit `15/год`);
+  - компактна кнопка **«🌉 Мости»** на головному екрані показує кількість перекритих мостів (напр. `🌉 Мости (1 закрито)`) і відкриває `BridgesModal` із перемикачем міст **Київ / Дніпро**, списком усіх мостів із 5 індикаторами та кнопкою переходу до мосту на карті;
+  - `GET /api/bridges/sync` (Vercel Cron `*/5 * * * *` у `vercel.json`) завантажує публічну сторінку `https://t.me/s/mostykyiv`, парсить останнє повідомлення каналу для 6 мостів Києва (`Північний`, `Подільсько-Воскресенський`, `Метро`, `Патона`, `Дарницький`, `Південний`) і статусів (`Відчинено`, `Зачинено`, `Обмежено`, `Курсує`, `Не курсує`), оновлює `bridges.updated_at` і `source_name = 'Мости Києва (@mostykyiv)'`; `POST` дублює ручний запуск із адмін-панелі;
+  - в адмін-панелі є вкладка **«🌉 Управління мостами»**: перемикання будь-якого з 5 індикаторів (`open` / `restricted` / `closed`, а для метро й пішого проходу також `none`) для будь-якого моста (зокрема Дніпра), поле коментаря (напр. «Перекрито через ремонт») і миттєве збереження в Supabase;
+  - якщо маршрут проходить у радіусі **100 м** від моста зі статусом `closed`, у картці маршруту (`SearchPanel` → `RouteSummary`) з’являється червоне попередження: **«🚨 Увага! Маршрут проходить через перекритий міст ({назва}). Оберіть інший переїзд!»**.
 - **PWA та офлайн-режим**: застосунок встановлюється на головний екран Android та iOS і відкривається в standalone-режимі без рамок браузера; плашка встановлення сама визначає платформу, а закриття запам’ятовується на 7 днів. `roads.geojson`, чанки `local_roads/*`, `local_roads_index.json`, статика, стиль карти та переглянуті тайли (до 200) кешуються Service Worker (`VERSION='v8'`), тож карта з оцінками трас відкривається й за слабкого або відсутнього інтернету.
 - Стани завантаження (скелетони), помилки з кнопкою «Спробувати ще раз», доступні ролі (`combobox`, `listbox`, `radiogroup`, `dialog`, `alert`, `status`).
 
@@ -339,6 +346,7 @@ supabase/
     20261225_drive_mode.sql     # міграція етапу 11: дробові оцінки, drive_sessions, submit_drive_session
     20261227_road_paint.sql     # міграція етапу 15: RPC submit_road_paint для оцінки відрізка
     20261228_telegram_subscriptions.sql # міграція етапу 16: підписки Telegram на траси
+    20261230_bridges.sql        # міграція етапу 17: таблиця bridges і стартові мости Києва/Дніпра
 tests/
   antiSpam.test.mjs             # honeypot, time-to-submit, client_hash, normalizeDeviceId
   spamFilter.test.mjs           # URL/телефони/лайка/реклама/повтори, позивні
@@ -347,6 +355,7 @@ tests/
   potholeDetector.test.mjs      # детектор ям: гравітація, чутливість, cooldown, групування, валідація звіту
   pois.test.mjs                 # формат/підписи POI та обробка raw_pois.geojson скриптом
   telegram.test.mjs             # нормалізація трас, deep-link, тексти сповіщень, міграція
+  bridges.test.mjs              # парсер @mostykyiv, статуси/індикатори мостів, попередження маршруту, адмін-дія update_bridge
 scripts/
   copy-maplibre-worker.mjs      # postinstall-копіювання воркера
   build_ukraine_full.js         # повна генерація мережі України з Geofabrik (основний GeoJSON + L-чанки + індекс)
@@ -374,8 +383,10 @@ src/
     api/events/route.ts         # POST /api/events: honeypot, time-to-submit, ліміт 3/год, спам-фільтр, create_road_event
     api/admin/auth/route.ts     # POST /api/admin/auth: перевірка пароля й httpOnly cookie admin_session
     api/admin/logout/route.ts   # POST /api/admin/logout: видалення cookie admin_session
-    api/admin/actions/route.ts  # GET/POST /api/admin/actions: дані дашборда, delete_report, delete_event, update_road
-    globals.css                 # Tailwind, анімації, стилі маркерів/контролів/плашки PWA/попапа подій
+    api/admin/actions/route.ts  # GET/POST /api/admin/actions: дані дашборда (відгуки, події, дороги, мости), delete_report, delete_event, update_road, update_bridge
+    api/bridges/report/route.ts # POST /api/bridges/report: швидкий репорт водія про зміну стану мосту
+    api/bridges/sync/route.ts   # GET/POST /api/bridges/sync: парсер @mostykyiv і оновлення таблиці bridges (Vercel Cron */5)
+    globals.css                 # Tailwind, анімації, стилі маркерів (події, мости)/контролів/плашки PWA/попапа подій
   components/
     HomeClient.tsx              # клієнтський стан застосунку: дороги, маршрути, оцінки, події, ?road, ?ref
     MapCanvas.tsx               # MapLibre: зум-шари доріг і підписи ref, маршрути, камери, події, flyTo/fitBounds
@@ -388,12 +399,14 @@ src/
     DriveModeModal.tsx          # «📡 Режим поїздки»: екран «В дорозі», підсумок поїздки, публікація в 1 клік
     PaintRoadMode.tsx           # «🖌️ Закрасити ділянку»: кнопка запуску, вибір статусу/способу, підказки, збереження
     RoadDrawer.tsx              # картка ділянки, форма відгуку, останні відгуки, «Поділитися»
+    BridgeDrawer.tsx            # картка мосту: 5 індикаторів, коментар, час оновлення, «Повідомити про зміну»
+    BridgesModal.tsx            # модалка «🌉 Мости»: Київ/Дніпро, список мостів з індикаторами, перехід на карту
     MapLegend.tsx               # легенда кольорів, перемикач камер, попередження про демо-режим
     LeaderboardModal.tsx        # модальне вікно «Топ водіїв тижня» та особистий прогрес
     InstallPwaBanner.tsx        # плашка встановлення PWA (Android-промпт / iOS-підказка)
     ServiceWorkerRegistrar.tsx  # реєстрація /sw.js після завантаження сторінки
     AdminLogin.tsx              # форма пароля для входу в адмін-панель
-    AdminDashboard.tsx          # три вкладки модерації: відгуки, події, редактор ділянок
+    AdminDashboard.tsx          # чотири вкладки: відгуки, події, редактор ділянок, управління мостами
   hooks/
     useRoadReports.ts           # останні відгуки, стани завантаження/помилки
   lib/
@@ -410,6 +423,7 @@ src/
     roadsCatalog.ts             # серверне читання public/roads.geojson для метаданих/OG/SEO
     siteUrl.ts                  # базовий URL для metadata, sitemap.xml і robots.txt
     telegram.ts                 # нормалізація ref, українські тексти бота, deep-link
+    bridges.ts                  # каталог мостів, парсер @mostykyiv, mapBridgeRow, валідація репортів
   services/
     camerasService.ts           # нормалізація cameras.geojson, українські підписи напрямків
     eventsService.ts            # активні події, публікація (+15 балів), голосування за події
@@ -422,9 +436,11 @@ src/
     ratingsService.ts           # читання оцінок/відгуків, RPC-запис із балами
     roadPreviewService.ts       # дані ділянки для метаданих/OG: Supabase або fallback із GeoJSON
     roadSeoService.ts           # агрегація трас за ref, рейтинги, каталог, останні відгуки для SEO
-    routingService.ts           # запити до /api/route, оцінка перетинів, камери на маршруті, вибір маршруту
+    routingService.ts           # запити до /api/route, оцінка перетинів, камери й події на маршруті, перекриті мости (100 м), вибір маршруту
     telegramService.ts          # Telegram Bot API, розсилка підписникам, найближча траса (150 м)
+    bridgesService.ts           # клієнтське читання таблиці bridges і швидкий репорт водія
   types/
+    bridge.ts                   # типи мостів, 5 індикаторів, метадані статусів, попередження маршруту
     camera.ts                   # типи камер і камер на маршруті
     event.ts                    # типи живих подій, метадані емодзі, попередження маршруту
     gamification.ts             # типи профілю водія, рангів і таблиці лідерів

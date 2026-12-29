@@ -14,6 +14,11 @@ import { circle } from '@turf/turf';
 import type { LineString } from 'geojson';
 import { Crosshair, Navigation, Volume2, VolumeX, X } from 'lucide-react';
 import type { CamerasData } from '@/types/camera';
+import {
+  getBridgeSeverity,
+  getBridgeSeverityLabel,
+  type Bridge,
+} from '@/types/bridge';
 import { POI_TYPE_META, formatPoiMarkerLabel } from '@/lib/pois';
 import type { RoutePoi } from '@/types/poi';
 import { hasFlaggedEvent } from '@/utils/moderation';
@@ -85,6 +90,12 @@ interface MapCanvasProps {
   destination: MapPoint | null;
   /** Активні живі події на дорогах (етап 7). */
   roadEvents: RoadEvent[];
+  /** Мости з поточним станом індикаторів (етап 17). */
+  bridges?: readonly Bridge[];
+  /** Міст, до якого карта має плавно перелетіти (вибір із модалки «Мости»). */
+  focusedBridge?: { id: string; requestId: number } | null;
+  /** Клік по маркеру мосту на карті — відкриває картку мосту. */
+  onBridgeSelect?: (bridge: Bridge) => void;
   /** Голос за подію: «Актуально» або «Вже чисто». Повертає оновлену подію або null, якщо її приховано. */
   onVoteRoadEvent: (eventId: number, vote: RoadEventVote) => Promise<RoadEvent | null>;
   /** Скарга на подію: збільшує reports_flag і після 3 скарг приховує подію. */
@@ -1357,6 +1368,44 @@ function createEventMarkerElement(event: RoadEvent): HTMLButtonElement {
   return element;
 }
 
+/** Маркер мосту: емодзі 🌉 і кольорова крапка стану (зелений/жовтий/червоний). */
+function createBridgeMarkerElement(bridge: Bridge): HTMLButtonElement {
+  const severity = getBridgeSeverity(bridge);
+  const severityLabel = getBridgeSeverityLabel(severity);
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.className = `vialy-bridge-marker vialy-bridge-marker--${severity}`;
+  element.title = `${bridge.name} — ${severityLabel}`;
+  element.setAttribute(
+    'aria-label',
+    `Міст ${bridge.name}: ${severityLabel}. Відкрити картку мосту`,
+  );
+
+  const emoji = document.createElement('span');
+  emoji.className = 'vialy-bridge-marker__emoji';
+  emoji.setAttribute('aria-hidden', 'true');
+  emoji.textContent = '🌉';
+  element.appendChild(emoji);
+
+  const dot = document.createElement('span');
+  dot.className = `vialy-bridge-marker__dot vialy-bridge-marker__dot--${severity}`;
+  dot.setAttribute('aria-hidden', 'true');
+  element.appendChild(dot);
+
+  return element;
+}
+
+function getBridgeMarkerKey(bridge: Bridge): string {
+  return [
+    bridge.name,
+    bridge.rightBank,
+    bridge.leftBank,
+    bridge.publicTransport,
+    bridge.metro,
+    bridge.pedestrian,
+  ].join('|');
+}
+
 /** Вміст попапа POI: тип, назва мережі та кілометр від старту маршруту. */
 function createPoiPopupContent(poi: RoutePoi): HTMLDivElement {
   const meta = POI_TYPE_META[poi.type];
@@ -1611,6 +1660,9 @@ export default function MapCanvas({
   origin,
   destination,
   roadEvents,
+  bridges = [],
+  focusedBridge = null,
+  onBridgeSelect,
   onVoteRoadEvent,
   onFlagRoadEvent,
   onMapCenterChange,
@@ -1650,6 +1702,7 @@ export default function MapCanvas({
     destination: null,
   });
   const eventMarkersRef = useRef<Map<number, Marker>>(new Map());
+  const bridgeMarkersRef = useRef<Map<string, { marker: Marker; key: string }>>(new Map());
   const paintMarkersRef = useRef<{ a: Marker | null; b: Marker | null }>({
     a: null,
     b: null,
@@ -1777,6 +1830,8 @@ export default function MapCanvas({
     origin,
     destination,
     roadEvents,
+    bridges,
+    onBridgeSelect,
     onVoteRoadEvent,
     onFlagRoadEvent,
     onMapCenterChange,
@@ -1810,6 +1865,8 @@ export default function MapCanvas({
       origin,
       destination,
       roadEvents,
+      bridges,
+      onBridgeSelect,
       onVoteRoadEvent,
       onFlagRoadEvent,
       onMapCenterChange,
@@ -2224,6 +2281,41 @@ export default function MapCanvas({
     }
   }, [closeCameraPopup, openEventPopup]);
 
+  const syncBridgeMarkers = useCallback(() => {
+    const map = mapRef.current;
+    const maplibre = maplibreRef.current;
+    if (!map || !maplibre) return;
+
+    const bridges = latestRef.current.bridges ?? [];
+    const markers = bridgeMarkersRef.current;
+    const byId = new Map(bridges.map((bridge) => [bridge.id, bridge]));
+
+    // Прибираємо маркери мостів, яких більше немає в даних, або чий стан змінився.
+    for (const [bridgeId, entry] of Array.from(markers.entries())) {
+      const bridge = byId.get(bridgeId);
+      if (!bridge || entry.key !== getBridgeMarkerKey(bridge)) {
+        entry.marker.remove();
+        markers.delete(bridgeId);
+      }
+    }
+
+    for (const bridge of bridges) {
+      if (markers.has(bridge.id)) continue;
+
+      const element = createBridgeMarkerElement(bridge);
+      element.addEventListener('click', (clickEvent) => {
+        clickEvent.preventDefault();
+        clickEvent.stopPropagation();
+        latestRef.current.onBridgeSelect?.(bridge);
+      });
+
+      const marker = new maplibre.Marker({ element, anchor: 'center' })
+        .setLngLat([bridge.lng, bridge.lat])
+        .addTo(map);
+      markers.set(bridge.id, { marker, key: getBridgeMarkerKey(bridge) });
+    }
+  }, []);
+
   const syncPaintMarkers = useCallback(() => {
     const map = mapRef.current;
     const maplibre = maplibreRef.current;
@@ -2472,6 +2564,7 @@ export default function MapCanvas({
         applyCameraVisibility(map, current.showCameras);
         syncMarkers();
         syncEventMarkers();
+        syncBridgeMarkers();
         syncPaintMarkers();
         notifyMapCenter();
 
@@ -2837,6 +2930,12 @@ export default function MapCanvas({
       for (const marker of eventMarkers.values()) marker.remove();
       eventMarkers.clear();
 
+      // bridgeMarkersRef — стабільна Map для маркерів мостів (не вузол React).
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      const bridgeMarkers = bridgeMarkersRef.current;
+      for (const entry of bridgeMarkers.values()) entry.marker.remove();
+      bridgeMarkers.clear();
+
       if (pulseRafRef.current !== null) {
         cancelAnimationFrame(pulseRafRef.current);
         pulseRafRef.current = null;
@@ -2854,7 +2953,14 @@ export default function MapCanvas({
         delete (window as Window & { __vialyMap?: MapLibreMap }).__vialyMap;
       }
     };
-  }, [syncMarkers, syncEventMarkers, syncPaintMarkers, closeCameraPopup, openPoiPopup]);
+  }, [
+    syncMarkers,
+    syncEventMarkers,
+    syncBridgeMarkers,
+    syncPaintMarkers,
+    closeCameraPopup,
+    openPoiPopup,
+  ]);
 
   // Оновлення даних доріг (наприклад, після нового відгуку) — колір перераховує вираз шару.
   useEffect(() => {
@@ -2961,6 +3067,38 @@ export default function MapCanvas({
   useEffect(() => {
     syncEventMarkers();
   }, [roadEvents, syncEventMarkers]);
+
+  // Маркери мостів: додає нові, прибирає зниклі та перемальовує ті, чий стан змінився.
+  useEffect(() => {
+    syncBridgeMarkers();
+  }, [bridges, syncBridgeMarkers]);
+
+  // Переліт до вибраного мосту з модалки «🌉 Мости».
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusedBridge) return;
+    const bridge = (bridges ?? []).find((item) => item.id === focusedBridge.id);
+    if (!bridge) return;
+
+    const fly = () => {
+      map.easeTo({
+        center: [bridge.lng, bridge.lat],
+        zoom: Math.max(map.getZoom(), 13),
+        duration: 700,
+        essential: true,
+      });
+    };
+
+    if (!layersReadyRef.current) {
+      map.once('load', fly);
+      return () => {
+        map.off('load', fly);
+      };
+    }
+
+    fly();
+    return undefined;
+  }, [focusedBridge, bridges]);
 
   // Центрування на POI з панелі маршруту («Показати на карті»).
   useEffect(() => {

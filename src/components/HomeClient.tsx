@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LineString } from 'geojson';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
+import BridgeDrawer from '@/components/BridgeDrawer';
+import BridgesModal from '@/components/BridgesModal';
 import DriveModeModal from '@/components/DriveModeModal';
 import InstallPwaBanner from '@/components/InstallPwaBanner';
 import LeaderboardModal from '@/components/LeaderboardModal';
@@ -14,7 +16,9 @@ import RoadDrawer from '@/components/RoadDrawer';
 import SearchPanel from '@/components/SearchPanel';
 import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
 import { supabaseStatus } from '@/lib/supabase';
+import { fetchBridges } from '@/services/bridgesService';
 import { normalizeCameras } from '@/services/camerasService';
+import { countClosedBridges, type Bridge } from '@/types/bridge';
 import {
   createRoadEvent,
   fetchActiveRoadEvents,
@@ -264,6 +268,20 @@ export default function HomeClient() {
     roadEventsRef.current = roadEvents;
   }, [roadEvents]);
 
+  // Етап 17: моніторинг статусу мостів (Київ, Дніпро) та картка/модалка мостів.
+  const [bridges, setBridges] = useState<Bridge[]>([]);
+  const bridgesRef = useRef<Bridge[]>([]);
+  useEffect(() => {
+    bridgesRef.current = bridges;
+  }, [bridges]);
+  const [bridgesModalOpen, setBridgesModalOpen] = useState(false);
+  const [selectedBridgeId, setSelectedBridgeId] = useState<string | null>(null);
+  const [focusedBridge, setFocusedBridge] = useState<{
+    id: string;
+    requestId: number;
+  } | null>(null);
+  const bridgeFocusRequestRef = useRef(0);
+
   // Гейміфікація: анонімний device_id у localStorage, профіль водія та модалка лідерів.
   // device_id читається лише в браузері й не впливає на серверну розмітку.
   const [deviceId] = useState<string | null>(() =>
@@ -468,6 +486,32 @@ export default function HomeClient() {
     };
   }, []);
 
+  // Мости: завантажуємо стан із Supabase і періодично оновлюємо (Cron @mostykyiv
+  // пише зміни кожні 5 хвилин, тож клієнт підтягує свіжі статуси без перезавантаження).
+  useEffect(() => {
+    if (!supabaseStatus.configured) return;
+
+    let active = true;
+
+    const refresh = () => {
+      fetchBridges()
+        .then((loaded) => {
+          if (active) setBridges(loaded);
+        })
+        .catch(() => {
+          // Моніторинг мостів — додаткова інформація: карта працює й без нього.
+        });
+    };
+
+    refresh();
+    const timer = window.setInterval(refresh, 120_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   // Прибираємо прострочені події зі стану, навіть якщо мережа недоступна.
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -570,6 +614,7 @@ export default function HomeClient() {
           currentRoads?.features ?? [],
           camerasRef.current?.features ?? [],
           roadEventsRef.current,
+          bridgesRef.current,
           controller.signal,
         );
         if (!active) return;
@@ -606,9 +651,10 @@ export default function HomeClient() {
         roads.features,
         cameras?.features ?? [],
         roadEvents,
+        bridges,
       ),
     );
-  }, [roads, cameras, roadEvents]);
+  }, [roads, cameras, roadEvents, bridges]);
 
   const selectedRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
   const selectedRouteId = selectedRoute?.id ?? null;
@@ -623,6 +669,13 @@ export default function HomeClient() {
     () => roads?.features.find((feature) => feature.properties.id === selectedRoadId) ?? null,
     [roads, selectedRoadId],
   );
+
+  const selectedBridge = useMemo(
+    () => bridges.find((bridge) => bridge.id === selectedBridgeId) ?? null,
+    [bridges, selectedBridgeId],
+  );
+
+  const closedBridgesCount = useMemo(() => countClosedBridges(bridges), [bridges]);
 
   const handleRoadsLoaded = useCallback(
     (data: RoadsData) => {
@@ -749,6 +802,39 @@ export default function HomeClient() {
   const handleBackgroundClick = useCallback(() => {
     setSelectedRoadId(null);
     syncRoadUrl(null);
+  }, []);
+
+  const handleBridgeSelect = useCallback((bridge: Bridge) => {
+    setSelectedRoadId(null);
+    syncRoadUrl(null);
+    setSelectedBridgeId(bridge.id);
+  }, []);
+
+  const handleBridgeClose = useCallback(() => {
+    setSelectedBridgeId(null);
+  }, []);
+
+  const handleBridgeUpdated = useCallback((updated: Bridge) => {
+    setBridges((previous) =>
+      previous.map((bridge) => (bridge.id === updated.id ? updated : bridge)),
+    );
+  }, []);
+
+  const handleOpenBridges = useCallback(() => {
+    setBridgesModalOpen(true);
+  }, []);
+
+  const handleCloseBridges = useCallback(() => {
+    setBridgesModalOpen(false);
+  }, []);
+
+  const handleShowBridgeOnMap = useCallback((bridge: Bridge) => {
+    setBridgesModalOpen(false);
+    setSelectedRoadId(null);
+    syncRoadUrl(null);
+    setSelectedBridgeId(bridge.id);
+    bridgeFocusRequestRef.current += 1;
+    setFocusedBridge({ id: bridge.id, requestId: bridgeFocusRequestRef.current });
   }, []);
 
   // Відгук зберігається в Supabase; після успіху оцінка одразу потрапляє
@@ -1038,7 +1124,7 @@ export default function HomeClient() {
   return (
     <main
       className="relative h-screen w-screen overflow-hidden bg-slate-200 supports-[height:100dvh]:h-[100dvh]"
-      data-drawer-open={selectedRoad ? 'true' : 'false'}
+      data-drawer-open={selectedRoad || selectedBridge ? 'true' : 'false'}
       data-install-banner={installBannerVisible ? 'true' : 'false'}
     >
       <MapCanvas
@@ -1055,6 +1141,9 @@ export default function HomeClient() {
         origin={effectiveOrigin}
         destination={destination}
         roadEvents={roadEvents}
+        bridges={bridges}
+        focusedBridge={focusedBridge}
+        onBridgeSelect={handleBridgeSelect}
         onVoteRoadEvent={handleVoteRoadEvent}
         onFlagRoadEvent={handleFlagRoadEvent}
         onMapCenterChange={setMapCenter}
@@ -1103,6 +1192,36 @@ export default function HomeClient() {
       )}
 
       {!paintActive && (
+        <button
+          type="button"
+          onClick={handleOpenBridges}
+          aria-label={
+            closedBridgesCount > 0
+              ? `Моніторинг мостів: ${closedBridgesCount} закрито. Відкрити список мостів`
+              : 'Моніторинг мостів. Відкрити список мостів'
+          }
+          title="Моніторинг статусу мостів (Київ, Дніпро)"
+          className={`vialy-bridges-button pointer-events-auto absolute right-3 top-[4.5rem] z-20 inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold shadow-[0_12px_30px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 md:right-5 md:top-5 ${
+            closedBridgesCount > 0
+              ? 'border-red-300 bg-red-50/95 text-red-700 hover:border-red-400 hover:bg-red-100'
+              : 'border-sky-200/90 bg-white/95 text-slate-800 hover:border-sky-300 hover:bg-sky-50'
+          }`}
+        >
+          <span aria-hidden="true">🌉</span>
+          <span>
+            Мости
+            {closedBridgesCount > 0 ? ` (${closedBridgesCount} закрито)` : ''}
+          </span>
+          {closedBridgesCount > 0 && (
+            <span
+              className="inline-flex h-2 w-2 rounded-full bg-red-500"
+              aria-hidden="true"
+            />
+          )}
+        </button>
+      )}
+
+      {!paintActive && (
         <div
           className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${
             selectedRoad ? 'hidden md:block' : ''
@@ -1148,6 +1267,26 @@ export default function HomeClient() {
           onSubmit={handleSubmitReport}
           onSaveNickname={handleSaveNickname}
           onOpenLeaderboard={handleOpenLeaderboard}
+        />
+      )}
+
+      {selectedBridge && !paintActive && (
+        <BridgeDrawer
+          key={selectedBridge.id}
+          bridge={selectedBridge}
+          deviceId={deviceId}
+          onClose={handleBridgeClose}
+          onUpdated={handleBridgeUpdated}
+        />
+      )}
+
+      {!paintActive && bridgesModalOpen && (
+        <BridgesModal
+          open
+          bridges={bridges}
+          initialCity={selectedBridge?.city ?? 'kyiv'}
+          onClose={handleCloseBridges}
+          onShowOnMap={handleShowBridgeOnMap}
         />
       )}
 

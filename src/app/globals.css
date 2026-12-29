@@ -503,6 +503,100 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   }
 }
 
+/* Маркер мосту (етап 17): 🌉 і кольорова крапка стану. */
+.vialy-bridge-marker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 2px solid #ffffff;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #0ea5e9, #0369a1);
+  box-shadow:
+    0 0 0 3px rgba(14, 165, 233, 0.28),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.vialy-bridge-marker:hover,
+.vialy-bridge-marker:focus-visible {
+  transform: scale(1.12);
+  outline: none;
+  box-shadow:
+    0 0 0 5px rgba(14, 165, 233, 0.35),
+    0 12px 26px -8px rgba(15, 23, 42, 0.7);
+}
+
+.vialy-bridge-marker--restricted {
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+  box-shadow:
+    0 0 0 3px rgba(245, 158, 11, 0.3),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+}
+
+.vialy-bridge-marker--closed {
+  background: linear-gradient(135deg, #ef4444, #991b1b);
+  box-shadow:
+    0 0 0 4px rgba(239, 68, 68, 0.34),
+    0 10px 22px -8px rgba(15, 23, 42, 0.65);
+  animation: vialy-bridge-alert 1.8s ease-in-out infinite;
+}
+
+.vialy-bridge-marker__emoji {
+  font-size: 19px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.vialy-bridge-marker__dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 13px;
+  height: 13px;
+  border: 2px solid #ffffff;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+
+.vialy-bridge-marker__dot--open {
+  background-color: #22c55e;
+}
+
+.vialy-bridge-marker__dot--restricted {
+  background-color: #f59e0b;
+}
+
+.vialy-bridge-marker__dot--closed {
+  background-color: #dc2626;
+}
+
+@keyframes vialy-bridge-alert {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 4px rgba(239, 68, 68, 0.34),
+      0 10px 22px -8px rgba(15, 23, 42, 0.65);
+  }
+  50% {
+    box-shadow:
+      0 0 0 8px rgba(239, 68, 68, 0.12),
+      0 10px 22px -8px rgba(15, 23, 42, 0.65);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vialy-bridge-marker--closed {
+    animation: none;
+  }
+}
+
 /* Попап живої події */
 .vialy-event-popup-wrap .maplibregl-popup-content {
   min-width: 236px;

@@ -3,6 +3,12 @@ import path from 'node:path';
 import { NextResponse, type NextRequest } from 'next/server';
 import { ADMIN_SESSION_COOKIE, isValidAdminSession } from '@/lib/adminAuth';
 import {
+  ADMIN_BRIDGE_SOURCE_NAME,
+  BRIDGE_INDICATOR_COLUMNS,
+  mapBridgeRow,
+  type BridgeRow,
+} from '@/lib/bridges';
+import {
   aggregateReportRatings,
   buildRoadSegmentCatalog,
   filterActiveEvents,
@@ -91,7 +97,7 @@ export async function GET(request: NextRequest) {
     const admin = getSupabaseAdmin();
     const geo = await loadRoadsGeo();
 
-    const [reportsResult, eventsResult, ratingsResult] = await Promise.all([
+    const [reportsResult, eventsResult, ratingsResult, bridgesResult] = await Promise.all([
       admin
         .from('road_reports')
         .select(
@@ -101,11 +107,29 @@ export async function GET(request: NextRequest) {
         .limit(50),
       admin.from('road_events').select('*').order('created_at', { ascending: false }),
       admin.from('road_ratings').select('road_id, rating, reports_count'),
+      admin.from('bridges').select('*').order('city').order('name'),
     ]);
 
     if (reportsResult.error) throw reportsResult.error;
     if (eventsResult.error) throw eventsResult.error;
     if (ratingsResult.error) throw ratingsResult.error;
+
+    let bridgeRows: BridgeRow[] = [];
+    if (bridgesResult.error) {
+      const code = (bridgesResult.error as { code?: string }).code;
+      if (code === '42P01' || code === 'PGRST205') {
+        // Міграція етапу 17 ще не застосована — адмін-панель працює без мостів.
+        bridgeRows = [];
+      } else {
+        throw bridgesResult.error;
+      }
+    } else {
+      bridgeRows = (bridgesResult.data ?? []) as BridgeRow[];
+    }
+
+    const bridges = bridgeRows
+      .map((row) => mapBridgeRow(row))
+      .filter((bridge): bridge is NonNullable<typeof bridge> => bridge !== null);
 
     const reports = sortReportsForModeration(
       ((reportsResult.data ?? []) as AdminReportRow[])
@@ -140,7 +164,7 @@ export async function GET(request: NextRequest) {
     const roads = buildRoadSegmentCatalog(geo.features, ratingOverrides);
 
     return NextResponse.json(
-      { reports, events, roads },
+      { reports, events, roads, bridges },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
@@ -256,6 +280,41 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json(
         { ok: true, action: 'delete_event', id: parsed.id },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'update_bridge') {
+      const update: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+        source_name: ADMIN_BRIDGE_SOURCE_NAME,
+      };
+      if (parsed.indicator && parsed.status) {
+        const column = BRIDGE_INDICATOR_COLUMNS[parsed.indicator];
+        update[column] = parsed.status;
+      }
+      if (parsed.comment !== undefined) {
+        update.comment = parsed.comment;
+      }
+
+      const { data, error } = await admin
+        .from('bridges')
+        .update(update)
+        .eq('id', parsed.bridgeId)
+        .select('*')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        return jsonError('Міст не знайдено.', 404);
+      }
+
+      const bridge = mapBridgeRow(data as BridgeRow);
+      if (!bridge) {
+        return jsonError('Не вдалося прочитати оновлений стан мосту.', 500);
+      }
+
+      return NextResponse.json(
+        { ok: true, action: 'update_bridge', bridge },
         { headers: NO_STORE_HEADERS },
       );
     }
