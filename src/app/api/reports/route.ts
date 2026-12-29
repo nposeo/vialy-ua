@@ -16,7 +16,10 @@ import { findRoadInCatalog } from '@/lib/roadsCatalog';
 import { resolveSiteUrl } from '@/lib/siteUrl';
 import { consumeSpamSlot } from '@/lib/spamRateLimit';
 import { getSupabaseClient } from '@/lib/supabase';
-import { buildTelegramRoadDegradationMessage } from '@/lib/telegram';
+import {
+  buildTelegramRoadDegradationMessage,
+  shouldNotifyRoadDegradation,
+} from '@/lib/telegram';
 import { parseSubmitRoadReportResult } from '@/services/ratingsService';
 import { notifyRoadSubscribers } from '@/services/telegramService';
 import { validateCommentSpam } from '@/utils/spamFilter';
@@ -244,17 +247,9 @@ export async function POST(request: Request): Promise<Response> {
     const result = parseSubmitRoadReportResult(data, deviceId);
 
     // Сповіщення підписників траси про погіршення стану надсилаємо після
-    // відправки відповіді, щоб не затримувати водія.
-    const criticalTags = new Set<string>([
-      'Ями',
-      'Ожеледиця',
-      'Слизько',
-      'Ремонт дороги',
-      'Ями (авто-детектор)',
-    ]);
-    const isCriticalReport =
-      rating <= 2 ||
-      tags.some((tag) => criticalTags.has(tag) || tag === 'Ями (авто-детектор)');
+    // відправки відповіді, щоб не затримувати водія. Висока оцінка (4–5)
+    // не сповіщає навіть із випадково вибраним негативним тегом.
+    const isCriticalReport = shouldNotifyRoadDegradation(rating, [...tags]);
 
     if (isCriticalReport) {
       const reportRoadId = roadId;

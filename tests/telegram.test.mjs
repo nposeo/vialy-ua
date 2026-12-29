@@ -16,9 +16,12 @@ import {
   buildTelegramUnsubscribedMessage,
   buildTelegramUnsubscribeKeyboard,
   buildTelegramWelcomeMessage,
+  decodeTelegramStartRoadRef,
+  encodeTelegramStartRoadRef,
   escapeTelegramHtml,
   normalizeTelegramRoadRef,
   normalizeTelegramUsername,
+  shouldNotifyRoadDegradation,
 } from '../src/lib/telegram.ts';
 
 test('telegram: нормалізація номера траси (латиниця, регістр, пробіли, дефіси)', () => {
@@ -39,15 +42,51 @@ test('telegram: декодування deep-link payload та username бота'
   assert.equal(normalizeTelegramUsername(null), '');
 });
 
-test('telegram: побудова deep-link URL', () => {
-  const url = buildTelegramSubscriptionUrl('M-05', '@vialy_ua_bot');
+test('telegram: deep-link URL містить лише ASCII [A-Za-z0-9_] у start', () => {
+  assert.equal(encodeTelegramStartRoadRef('М-05'), 'M_05');
+  assert.equal(encodeTelegramStartRoadRef('Н-08'), 'H_08');
+  assert.equal(encodeTelegramStartRoadRef('Р-51'), 'P_51');
+  assert.equal(encodeTelegramStartRoadRef('Т-04-01'), 'T_04_01');
+  assert.equal(encodeTelegramStartRoadRef('m-05'), 'M_05');
+  assert.equal(encodeTelegramStartRoadRef(''), '');
+
+  const url = buildTelegramSubscriptionUrl('М-05', '@vialy_ua_bot');
+  assert.equal(url, 'https://t.me/vialy_ua_bot?start=road_M_05');
+  assert.match(url, /\?start=road_[A-Za-z0-9_]+$/);
   assert.equal(
-    url,
-    `https://t.me/vialy_ua_bot?start=road_${encodeURIComponent('М-05')}`,
+    buildTelegramSubscriptionUrl('Т-04-01', 'vialy_ua_bot'),
+    'https://t.me/vialy_ua_bot?start=road_T_04_01',
   );
   assert.equal(buildTelegramSubscriptionUrl('', 'vialy_ua_bot'), '');
   assert.equal(buildTelegramSubscriptionUrl('Н-08', ''), '');
   assert.equal(buildTelegramSubscriptionUrl('Н-08', null), '');
+});
+
+test('telegram: декодування /start road_M_05 та сумісних форматів', () => {
+  assert.equal(decodeTelegramStartRoadRef('road_M_05'), 'М-05');
+  assert.equal(decodeTelegramStartRoadRef('road_H_08'), 'Н-08');
+  assert.equal(decodeTelegramStartRoadRef('road_P_51'), 'Р-51');
+  assert.equal(decodeTelegramStartRoadRef('road_T_04_01'), 'Т-04-01');
+  assert.equal(decodeTelegramStartRoadRef('road_M-05'), 'М-05');
+  assert.equal(decodeTelegramStartRoadRef('road_Н-31'), 'Н-31');
+  assert.equal(decodeTelegramStartRoadRef(encodeURIComponent('road_М-05')), 'М-05');
+  assert.equal(decodeTelegramStartRoadRef('road%5FM%5F05'), 'М-05');
+  assert.equal(decodeTelegramStartRoadRef('M_05'), 'М-05');
+  assert.equal(decodeTelegramStartRoadRef(''), '');
+});
+
+test('telegram: тригер сповіщення про погіршення стану', () => {
+  assert.equal(shouldNotifyRoadDegradation(1, []), true);
+  assert.equal(shouldNotifyRoadDegradation(2, ['Гарний асфальт']), true);
+  assert.equal(shouldNotifyRoadDegradation(3, ['Ями']), true);
+  assert.equal(shouldNotifyRoadDegradation(3, ['Колія']), true);
+  assert.equal(shouldNotifyRoadDegradation(3, ['Ожеледиця']), true);
+  assert.equal(shouldNotifyRoadDegradation(3, ['Ремонт дороги']), true);
+  assert.equal(shouldNotifyRoadDegradation(3, ['Гарний асфальт']), false);
+  assert.equal(shouldNotifyRoadDegradation(3, []), false);
+  // Висока оцінка не сповіщає навіть із випадково вибраним тегом «Ями».
+  assert.equal(shouldNotifyRoadDegradation(4, ['Ями']), false);
+  assert.equal(shouldNotifyRoadDegradation(5, ['Ями', 'Ремонт дороги']), false);
 });
 
 test('telegram: екранування HTML і українські тексти', () => {

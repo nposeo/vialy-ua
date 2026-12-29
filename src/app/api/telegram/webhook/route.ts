@@ -10,6 +10,7 @@ import {
   buildTelegramUnsubscribeKeyboard,
   buildTelegramUnsubscribedMessage,
   buildTelegramWelcomeMessage,
+  decodeTelegramStartRoadRef,
   normalizeTelegramRoadRef,
 } from '@/lib/telegram';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
@@ -74,15 +75,7 @@ function parseCommand(text: string): { command: string; args: string } | null {
 }
 
 function extractStartRoadRef(args: string): string {
-  if (!args) return '';
-  let value = args.trim();
-  try {
-    value = decodeURIComponent(value);
-  } catch {
-    // У payload може бути некоректний %-запис — пробуємо як є.
-  }
-  const match = value.match(/^road[_-](.+)$/i);
-  return normalizeTelegramRoadRef(match ? match[1] : value);
+  return decodeTelegramStartRoadRef(args);
 }
 
 async function resolveRoad(ref: string): Promise<{ ref: string; name: string } | null> {

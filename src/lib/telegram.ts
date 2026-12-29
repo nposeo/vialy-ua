@@ -13,6 +13,23 @@ const REF_LATIN_TO_CYRILLIC: Record<string, string> = {
   T: 'Т',
 };
 
+const REF_CYRILLIC_TO_LATIN: Record<string, string> = {
+  М: 'M',
+  Н: 'H',
+  Р: 'P',
+  Т: 'T',
+};
+
+/** Негативні теги, які разом із середньою оцінкою (3) свідчать про погіршення. */
+const NEGATIVE_REPORT_TAGS = new Set<string>([
+  'Ями',
+  'Колія',
+  'Ожеледиця',
+  'Ремонт дороги',
+  'Слизько',
+  'Ями (авто-детектор)',
+]);
+
 /** Нормалізує номер траси: латиниця → кирилиця, верхній регістр, єдині дефіси. */
 export function normalizeTelegramRoadRef(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -47,6 +64,43 @@ export function normalizeTelegramUsername(raw: unknown): string {
 }
 
 /**
+ * Кодує номер траси для параметра Telegram ?start=...: Telegram приймає
+ * лише [A-Za-z0-9_-], тому кирилицю переводимо в латиницю, а дефіси — в «_».
+ * Наприклад: М-05 → M_05, Н-08 → H_08, Т-04-01 → T_04_01.
+ */
+export function encodeTelegramStartRoadRef(roadRef: string): string {
+  const ref = normalizeTelegramRoadRef(roadRef);
+  if (!ref) return '';
+  return ref
+    .replace(/[МНРТ]/gu, (letter) => REF_CYRILLIC_TO_LATIN[letter] ?? letter)
+    .replace(/-/g, '_')
+    .replace(/[^A-Za-z0-9_]/g, '');
+}
+
+/**
+ * Декодує payload параметра ?start=... у нормалізований український номер
+ * траси. Підтримує як новий ASCII-формат (road_M_05), так і старі/закодовані
+ * варіанти (road_Н-31, road_M-05, decodeURIComponent).
+ */
+export function decodeTelegramStartRoadRef(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let value = raw.trim();
+  if (!value) return '';
+
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    // Некоректний %-запис — пробуємо обробити як є.
+  }
+
+  const match = value.match(/^road[_-](.+)$/i);
+  value = match ? match[1] : value;
+  // У ?start= дефіси замінені на підкреслення (M_05, T_04_01).
+  value = value.replace(/_/g, '-');
+  return normalizeTelegramRoadRef(value);
+}
+
+/**
  * Deep-link на бота з автоматичною підпискою на трасу.
  * Повертає порожній рядок, якщо не задано ref або username бота.
  */
@@ -54,10 +108,25 @@ export function buildTelegramSubscriptionUrl(
   roadRef: string,
   username: string | null | undefined,
 ): string {
-  const ref = normalizeTelegramRoadRef(roadRef);
+  const startRef = encodeTelegramStartRoadRef(roadRef);
   const bot = normalizeTelegramUsername(username);
-  if (!ref || !bot) return '';
-  return `https://t.me/${encodeURIComponent(bot)}?start=road_${encodeURIComponent(ref)}`;
+  if (!startRef || !bot) return '';
+  return `https://t.me/${encodeURIComponent(bot)}?start=road_${startRef}`;
+}
+
+/**
+ * Чи потрібно сповіщати підписників траси про погіршення стану:
+ * низька оцінка (<= 2) або середня (3) разом із негативним тегом.
+ * Висока оцінка (4–5) не сповіщає навіть із випадково вибраним тегом.
+ */
+export function shouldNotifyRoadDegradation(
+  rating: number,
+  tags: readonly string[],
+): boolean {
+  if (!Number.isFinite(rating)) return false;
+  if (rating <= 2) return true;
+  if (rating === 3) return tags.some((tag) => NEGATIVE_REPORT_TAGS.has(tag));
+  return false;
 }
 
 export function buildTelegramSubscribedMessage(roadRef: string): string {
