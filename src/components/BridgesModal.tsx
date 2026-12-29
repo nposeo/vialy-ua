@@ -21,6 +21,8 @@ import {
 interface BridgesModalProps {
   open: boolean;
   bridges: readonly Bridge[];
+  /** Повідомлення про помилку завантаження мостів (якщо є). */
+  errorMessage?: string | null;
   /** Місто, яке відкрити за замовчуванням (наприклад, місто вибраного мосту). */
   initialCity?: BridgeCity;
   onClose: () => void;
@@ -43,6 +45,7 @@ const SEVERITY_DOT: Record<BridgeSeverity, string> = {
 export default function BridgesModal({
   open,
   bridges,
+  errorMessage = null,
   initialCity = 'kyiv',
   onClose,
   onShowOnMap,
@@ -133,9 +136,19 @@ export default function BridgesModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          {errorMessage && (
+            <p
+              role="alert"
+              className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
+            >
+              {errorMessage}
+            </p>
+          )}
           {cityBridges.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-              Для цього міста ще немає даних про мости.
+              {errorMessage
+                ? 'Дані про мости тимчасово недоступні.'
+                : 'Для цього міста ще немає даних про мости.'}
             </p>
           ) : (
             <ul className="space-y-2.5">

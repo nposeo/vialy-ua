@@ -1,4 +1,4 @@
-import { getSupabaseClient } from '@/lib/supabase';
+import { getSupabaseClient, supabaseStatus } from '@/lib/supabase';
 import { mapBridgeRow, type BridgeRow } from '@/lib/bridges';
 import type {
   Bridge,
@@ -8,10 +8,34 @@ import type {
 
 const REQUEST_TIMEOUT_MS = 12_000;
 
-/** Завантажує всі мости з таблиці public.bridges (публічне читання через RLS). */
-export async function fetchBridges(): Promise<Bridge[]> {
-  const client = getSupabaseClient();
+function mapBridgeRows(rows: unknown): Bridge[] {
+  if (!Array.isArray(rows)) return [];
+  return (rows as BridgeRow[])
+    .map((row) => mapBridgeRow(row))
+    .filter((bridge): bridge is Bridge => bridge !== null);
+}
 
+async function fetchBridgesFromApi(): Promise<Bridge[]> {
+  const response = await fetch('/api/bridges', {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error('Не вдалося завантажити стан мостів. Спробуйте ще раз.');
+  }
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    !Array.isArray((payload as { bridges?: unknown }).bridges)
+  ) {
+    throw new Error('Сервер повернув некоректний список мостів.');
+  }
+  return mapBridgeRows((payload as { bridges: unknown }).bridges);
+}
+
+async function fetchBridgesDirect(): Promise<Bridge[]> {
+  const client = getSupabaseClient();
   const { data, error } = await client
     .from('bridges')
     .select('*')
@@ -22,10 +46,24 @@ export async function fetchBridges(): Promise<Bridge[]> {
   if (error) {
     throw new Error('Не вдалося завантажити стан мостів. Спробуйте ще раз.');
   }
+  return mapBridgeRows(data);
+}
 
-  return ((data ?? []) as BridgeRow[])
-    .map(mapBridgeRow)
-    .filter((bridge): bridge is Bridge => bridge !== null);
+/** Завантажує всі мости з таблиці public.bridges. */
+export async function fetchBridges(): Promise<Bridge[]> {
+  try {
+    return await fetchBridgesFromApi();
+  } catch (apiError) {
+    // Якщо серверний API тимчасово недоступний, пробуємо публічний клієнт Supabase.
+    if (supabaseStatus.configured) {
+      try {
+        return await fetchBridgesDirect();
+      } catch {
+        // нижче повертаємо помилку API
+      }
+    }
+    throw apiError;
+  }
 }
 
 export interface ReportBridgeChangeInput {

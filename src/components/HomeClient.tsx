@@ -275,6 +275,7 @@ export default function HomeClient() {
     bridgesRef.current = bridges;
   }, [bridges]);
   const [bridgesModalOpen, setBridgesModalOpen] = useState(false);
+  const [bridgesError, setBridgesError] = useState<string | null>(null);
   const [selectedBridgeId, setSelectedBridgeId] = useState<string | null>(null);
   const [focusedBridge, setFocusedBridge] = useState<{
     id: string;
@@ -486,20 +487,28 @@ export default function HomeClient() {
     };
   }, []);
 
-  // Мости: завантажуємо стан із Supabase і періодично оновлюємо (Cron @mostykyiv
-  // пише зміни кожні 5 хвилин, тож клієнт підтягує свіжі статуси без перезавантаження).
+  // Мости: завантажуємо стан через /api/bridges (серверний Supabase) і періодично
+  // оновлюємо (Cron @mostykyiv пише зміни кожні 5 хвилин, тож клієнт підтягує свіжі
+  // статуси без перезавантаження незалежно від браузерного клієнта Supabase).
   useEffect(() => {
-    if (!supabaseStatus.configured) return;
-
     let active = true;
 
     const refresh = () => {
       fetchBridges()
         .then((loaded) => {
-          if (active) setBridges(loaded);
+          if (!active) return;
+          setBridges(loaded);
+          setBridgesError(null);
         })
-        .catch(() => {
-          // Моніторинг мостів — додаткова інформація: карта працює й без нього.
+        .catch((error: unknown) => {
+          if (!active) return;
+          // Моніторинг мостів — додаткова інформація: карта працює й без нього,
+          // але помилку показуємо в модалці, щоб не маскувати збій завантаження.
+          setBridgesError(
+            error instanceof Error && error.message
+              ? error.message
+              : 'Не вдалося завантажити стан мостів. Спробуйте ще раз.',
+          );
         });
     };
 
@@ -1187,38 +1196,10 @@ export default function HomeClient() {
         isRouting={isRouting}
         routingError={routingError}
         onOpenLeaderboard={handleOpenLeaderboard}
+        onOpenBridges={handleOpenBridges}
+        closedBridgesCount={closedBridgesCount}
         onShowPoiOnMap={handleShowPoiOnMap}
       />
-      )}
-
-      {!paintActive && (
-        <button
-          type="button"
-          onClick={handleOpenBridges}
-          aria-label={
-            closedBridgesCount > 0
-              ? `Моніторинг мостів: ${closedBridgesCount} закрито. Відкрити список мостів`
-              : 'Моніторинг мостів. Відкрити список мостів'
-          }
-          title="Моніторинг статусу мостів (Київ, Дніпро)"
-          className={`vialy-bridges-button pointer-events-auto absolute right-3 top-[4.5rem] z-20 inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold shadow-[0_12px_30px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 md:right-5 md:top-5 ${
-            closedBridgesCount > 0
-              ? 'border-red-300 bg-red-50/95 text-red-700 hover:border-red-400 hover:bg-red-100'
-              : 'border-sky-200/90 bg-white/95 text-slate-800 hover:border-sky-300 hover:bg-sky-50'
-          }`}
-        >
-          <span aria-hidden="true">🌉</span>
-          <span>
-            Мости
-            {closedBridgesCount > 0 ? ` (${closedBridgesCount} закрито)` : ''}
-          </span>
-          {closedBridgesCount > 0 && (
-            <span
-              className="inline-flex h-2 w-2 rounded-full bg-red-500"
-              aria-hidden="true"
-            />
-          )}
-        </button>
       )}
 
       {!paintActive && (
@@ -1284,6 +1265,7 @@ export default function HomeClient() {
         <BridgesModal
           open
           bridges={bridges}
+          errorMessage={bridgesError}
           initialCity={selectedBridge?.city ?? 'kyiv'}
           onClose={handleCloseBridges}
           onShowOnMap={handleShowBridgeOnMap}

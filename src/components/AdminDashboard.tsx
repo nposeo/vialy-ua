@@ -17,11 +17,11 @@ import {
   BRIDGE_CITY_LABELS,
   BRIDGE_INDICATOR_META,
   BRIDGE_INDICATOR_ORDER,
-  getBridgeIndicatorValue,
   getBridgeSeverity,
   getBridgeSeverityLabel,
   isBridgeClosed,
   type Bridge,
+  type BridgeCity,
   type BridgeIndicatorKey,
   type BridgeIndicatorStatus,
 } from '@/types/bridge';
@@ -34,6 +34,26 @@ interface AdminData {
   events: AdminEvent[];
   roads: AdminRoadSegment[];
   bridges: Bridge[];
+}
+
+interface BridgeDraft {
+  rightBank: BridgeIndicatorStatus;
+  leftBank: BridgeIndicatorStatus;
+  publicTransport: BridgeIndicatorStatus;
+  metro: BridgeIndicatorStatus;
+  pedestrian: BridgeIndicatorStatus;
+  comment: string;
+}
+
+function toBridgeDraft(bridge: Bridge): BridgeDraft {
+  return {
+    rightBank: bridge.rightBank,
+    leftBank: bridge.leftBank,
+    publicTransport: bridge.publicTransport,
+    metro: bridge.metro,
+    pedestrian: bridge.pedestrian,
+    comment: bridge.comment ?? '',
+  };
 }
 
 interface ActionPayload {
@@ -108,7 +128,8 @@ export default function AdminDashboard() {
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
   const [ratingInput, setRatingInput] = useState('4.0');
   const [reportsCountInput, setReportsCountInput] = useState('0');
-  const [bridgeCommentDrafts, setBridgeCommentDrafts] = useState<Record<string, string>>({});
+  const [bridgeDrafts, setBridgeDrafts] = useState<Record<string, BridgeDraft>>({});
+  const [bridgeCityFilter, setBridgeCityFilter] = useState<'all' | BridgeCity>('all');
   const [syncingBridges, setSyncingBridges] = useState(false);
 
   useEffect(() => {
@@ -155,6 +176,7 @@ export default function AdminDashboard() {
         const bridgeRows = Array.isArray(payload.bridges)
           ? (payload.bridges as BridgeRow[])
           : [];
+        setBridgeDrafts({});
         setData({
           reports: sortReportsForModeration(payload.reports as AdminReport[]),
           events: payload.events as AdminEvent[],
@@ -340,6 +362,10 @@ export default function AdminDashboard() {
   }
 
   function applyBridgeUpdate(updated: Bridge) {
+    setBridgeDrafts((previous) => ({
+      ...previous,
+      [updated.id]: toBridgeDraft(updated),
+    }));
     setData((previous) => {
       if (!previous) return previous;
       return {
@@ -351,14 +377,53 @@ export default function AdminDashboard() {
     });
   }
 
-  function handleBridgeIndicatorChange(
+  function handleBridgeDraftChange(
     bridge: Bridge,
     indicator: BridgeIndicatorKey,
     status: BridgeIndicatorStatus,
   ) {
+    const field = BRIDGE_INDICATOR_META[indicator].field;
+    setBridgeDrafts((previous) => {
+      const current = previous[bridge.id] ?? toBridgeDraft(bridge);
+      return {
+        ...previous,
+        [bridge.id]: { ...current, [field]: status },
+      };
+    });
+    setActionError(null);
+    setActionMessage(null);
+  }
+
+  function handleBridgeCommentDraftChange(bridge: Bridge, comment: string) {
+    setBridgeDrafts((previous) => {
+      const current = previous[bridge.id] ?? toBridgeDraft(bridge);
+      return {
+        ...previous,
+        [bridge.id]: { ...current, comment },
+      };
+    });
+    setActionError(null);
+    setActionMessage(null);
+  }
+
+  function handleSaveBridge(bridge: Bridge, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const draft = bridgeDrafts[bridge.id] ?? toBridgeDraft(bridge);
+
     void performAction(
-      `bridge:${bridge.id}:${indicator}`,
-      { action: 'update_bridge', bridgeId: bridge.id, indicator, status },
+      `bridge:${bridge.id}`,
+      {
+        action: 'update_bridge',
+        bridgeId: bridge.id,
+        indicators: {
+          right_bank: draft.rightBank,
+          left_bank: draft.leftBank,
+          public_transport: draft.publicTransport,
+          metro: draft.metro,
+          pedestrian: draft.pedestrian,
+        },
+        comment: draft.comment.trim(),
+      },
       (payload) => {
         const updated = mapBridgeRow(payload.bridge as BridgeRow | undefined);
         if (updated) {
@@ -372,33 +437,6 @@ export default function AdminDashboard() {
         }
       },
     );
-  }
-
-  function handleSaveBridgeComment(bridge: Bridge, event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const raw =
-      bridgeCommentDrafts[bridge.id] !== undefined
-        ? bridgeCommentDrafts[bridge.id]
-        : (bridge.comment ?? '');
-    const comment = raw.trim();
-
-    void performAction(`bridge-comment:${bridge.id}`, {
-      action: 'update_bridge',
-      bridgeId: bridge.id,
-      comment,
-    }, (payload) => {
-      const updated = mapBridgeRow(payload.bridge as BridgeRow | undefined);
-      if (updated) {
-        applyBridgeUpdate(updated);
-        setBridgeCommentDrafts((previous) => ({
-          ...previous,
-          [bridge.id]: updated.comment ?? '',
-        }));
-        setActionMessage(`Коментар для «${updated.name}» збережено.`);
-      } else {
-        retryLoad();
-      }
-    });
   }
 
   async function handleSyncBridges() {
@@ -536,7 +574,7 @@ export default function AdminDashboard() {
 
   const dashboard = data ?? { reports: [], events: [], roads: [], bridges: [] };
   const closedBridgesCount = dashboard.bridges.filter(isBridgeClosed).length;
-  const tabs: Array<{ id: TabId; label: string; count: number }> = [
+  const tabs: Array<{ id: TabId; label: string; count: number; hideCount?: boolean }> = [
     {
       id: 'reports',
       label: '💬 Останні відгуки та скарги',
@@ -554,10 +592,14 @@ export default function AdminDashboard() {
     },
     {
       id: 'bridges',
-      label: '🌉 Управління мостами',
+      label: `🌉 Мости (${dashboard.bridges.length})`,
       count: dashboard.bridges.length,
+      hideCount: true,
     },
   ];
+  const filteredBridges = dashboard.bridges.filter(
+    (bridge) => bridgeCityFilter === 'all' || bridge.city === bridgeCityFilter,
+  );
 
   return (
     <div className="space-y-5">
@@ -621,13 +663,15 @@ export default function AdminDashboard() {
               }`}
             >
               <span className="min-w-0">{tab.label}</span>
-              <span
-                className={`inline-flex min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-extrabold ${
-                  selected ? 'bg-sky-400 text-slate-950' : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {tab.count}
-              </span>
+              {!tab.hideCount && (
+                <span
+                  className={`inline-flex min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-extrabold ${
+                    selected ? 'bg-sky-400 text-slate-950' : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1132,12 +1176,13 @@ export default function AdminDashboard() {
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
             <div className="min-w-0">
               <h2 className="text-base font-extrabold text-white">
-                🌉 Управління мостами
+                🌉 Мости ({dashboard.bridges.length})
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                Перемикайте будь-який з 5 індикаторів для будь-якого моста — зміни
-                миттєво зберігаються в Supabase і з’являються на карті. Дані Києва
-                також оновлюються з каналу @mostykyiv.
+                Оберіть статуси всіх 5 індикаторів, за потреби додайте коментар і
+                натисніть «Зберегти статус мосту» — зміни через /api/admin/actions
+                (supabaseAdmin) миттєво з’являться на карті. Дані Києва також
+                оновлюються з каналу @mostykyiv.
               </p>
               <p className="mt-1.5 text-xs text-slate-400">
                 Усього мостів: <span className="font-bold text-slate-200">{dashboard.bridges.length}</span>
@@ -1157,162 +1202,204 @@ export default function AdminDashboard() {
             </button>
           </div>
 
+          <div
+            role="tablist"
+            aria-label="Фільтр мостів за містом"
+            className="flex flex-wrap gap-2"
+          >
+            {(
+              [
+                { value: 'all', label: 'Усі міста' },
+                ...BRIDGE_CITIES.map((city) => ({
+                  value: city,
+                  label: BRIDGE_CITY_LABELS[city],
+                })),
+              ] as Array<{ value: 'all' | BridgeCity; label: string }>
+            ).map((item) => {
+              const active = bridgeCityFilter === item.value;
+              const count =
+                item.value === 'all'
+                  ? dashboard.bridges.length
+                  : dashboard.bridges.filter((bridge) => bridge.city === item.value).length;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setBridgeCityFilter(item.value)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                    active
+                      ? 'border-sky-400 bg-sky-500/20 text-white'
+                      : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span className="rounded-full bg-slate-800 px-1.5 text-[10px] font-extrabold text-slate-300">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           {dashboard.bridges.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
               Мостів ще немає в базі. Застосуйте міграцію{' '}
               <span className="font-mono text-slate-300">20261230_bridges.sql</span> у
               Supabase.
             </div>
+          ) : filteredBridges.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Для вибраного міста мостів немає.
+            </div>
           ) : (
-            BRIDGE_CITIES.map((city) => {
-              const cityBridges = dashboard.bridges.filter((bridge) => bridge.city === city);
-              if (cityBridges.length === 0) return null;
-              return (
-                <div key={city} className="space-y-3">
-                  <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-300">
-                    {BRIDGE_CITY_LABELS[city]}
-                  </h3>
-                  <ul className="grid gap-3 xl:grid-cols-2">
-                    {cityBridges.map((bridge) => {
-                      const severity = getBridgeSeverity(bridge);
-                      const severityClass =
-                        severity === 'closed'
-                          ? 'border-red-500/50 bg-red-500/10'
-                          : severity === 'restricted'
-                            ? 'border-amber-500/40 bg-amber-500/10'
-                            : 'border-slate-800 bg-slate-900/60';
-                      const commentValue =
-                        bridgeCommentDrafts[bridge.id] !== undefined
-                          ? bridgeCommentDrafts[bridge.id]
-                          : (bridge.comment ?? '');
-                      return (
-                        <li
-                          key={bridge.id}
-                          className={`rounded-2xl border p-4 ${severityClass}`}
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="text-sm font-extrabold text-white">
-                                {bridge.name}
-                              </p>
-                              <p className="mt-0.5 font-mono text-[10px] text-slate-500">
-                                {bridge.id} · {bridge.lat.toFixed(4)}, {bridge.lng.toFixed(4)}
-                              </p>
-                            </div>
-                            <span
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                                severity === 'closed'
-                                  ? 'border-red-400/40 bg-red-500/20 text-red-200'
-                                  : severity === 'restricted'
-                                    ? 'border-amber-400/40 bg-amber-500/20 text-amber-200'
-                                    : 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
-                              }`}
-                            >
-                              {getBridgeSeverityLabel(severity)}
-                            </span>
-                          </div>
+            <ul className="grid gap-3 xl:grid-cols-2">
+              {filteredBridges.map((bridge) => {
+                const draft = bridgeDrafts[bridge.id] ?? toBridgeDraft(bridge);
+                const draftBridge: Bridge = {
+                  ...bridge,
+                  rightBank: draft.rightBank === 'none' ? 'open' : draft.rightBank,
+                  leftBank: draft.leftBank === 'none' ? 'open' : draft.leftBank,
+                  publicTransport:
+                    draft.publicTransport === 'none' ? 'open' : draft.publicTransport,
+                  metro: draft.metro,
+                  pedestrian: draft.pedestrian,
+                };
+                const severity = getBridgeSeverity(draftBridge);
+                const severityClass =
+                  severity === 'closed'
+                    ? 'border-red-500/50 bg-red-500/10'
+                    : severity === 'restricted'
+                      ? 'border-amber-500/40 bg-amber-500/10'
+                      : 'border-slate-800 bg-slate-900/60';
+                const saving = busyKey === `bridge:${bridge.id}`;
+                const hasDraftChanges =
+                  draft.rightBank !== bridge.rightBank ||
+                  draft.leftBank !== bridge.leftBank ||
+                  draft.publicTransport !== bridge.publicTransport ||
+                  draft.metro !== bridge.metro ||
+                  draft.pedestrian !== bridge.pedestrian ||
+                  draft.comment.trim() !== (bridge.comment ?? '').trim();
+                return (
+                  <li
+                    key={bridge.id}
+                    className={`rounded-2xl border p-4 ${severityClass}`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-white">
+                          {bridge.name}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                          {bridge.id} · {bridge.lat.toFixed(4)}, {bridge.lng.toFixed(4)} ·{' '}
+                          {BRIDGE_CITY_LABELS[bridge.city]}
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                          severity === 'closed'
+                            ? 'border-red-400/40 bg-red-500/20 text-red-200'
+                            : severity === 'restricted'
+                              ? 'border-amber-400/40 bg-amber-500/20 text-amber-200'
+                              : 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
+                        }`}
+                      >
+                        {getBridgeSeverityLabel(severity)}
+                      </span>
+                    </div>
 
-                          <div className="mt-3 space-y-2.5">
-                            {BRIDGE_INDICATOR_ORDER.map((key) => {
-                              const value = getBridgeIndicatorValue(bridge, key);
-                              const meta = BRIDGE_INDICATOR_META[key];
-                              return (
-                                <div key={key}>
-                                  <p className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-slate-300">
-                                    <span aria-hidden="true">{meta.icon}</span>
-                                    <span>{meta.label}</span>
-                                  </p>
-                                  <div
-                                    role="group"
-                                    aria-label={`${bridge.name}: ${meta.label}`}
-                                    className={`grid gap-1 ${meta.allowsNone ? 'grid-cols-4' : 'grid-cols-3'}`}
-                                  >
-                                    {meta.options.map((option) => {
-                                      const active = value === option.value;
-                                      const busy =
-                                        busyKey === `bridge:${bridge.id}:${key}`;
-                                      return (
-                                        <button
-                                          key={option.value}
-                                          type="button"
-                                          aria-pressed={active}
-                                          disabled={busyKey !== null}
-                                          onClick={() =>
-                                            handleBridgeIndicatorChange(
-                                              bridge,
-                                              key,
-                                              option.value,
-                                            )
-                                          }
-                                          title={option.adminLabel}
-                                          className={`inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:cursor-not-allowed disabled:opacity-50 ${
-                                            active
-                                              ? 'border-sky-400 bg-sky-500/20 text-white'
-                                              : 'border-slate-700 bg-slate-950/50 text-slate-400 hover:border-slate-500 hover:text-slate-200'
-                                          }`}
-                                        >
-                                          <span aria-hidden="true">{option.emoji}</span>
-                                          <span className="truncate">
-                                            {busy ? '…' : option.label}
-                                          </span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          <form
-                            onSubmit={(event) => handleSaveBridgeComment(bridge, event)}
-                            className="mt-3 flex flex-wrap items-end gap-2 border-t border-slate-700/60 pt-3"
-                          >
-                            <div className="min-w-[200px] flex-1">
-                              <label
-                                htmlFor={`bridge-comment-${bridge.id}`}
-                                className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+                    <form onSubmit={(event) => handleSaveBridge(bridge, event)}>
+                      <div className="mt-3 space-y-2.5">
+                        {BRIDGE_INDICATOR_ORDER.map((key) => {
+                          const meta = BRIDGE_INDICATOR_META[key];
+                          const value = draft[meta.field];
+                          return (
+                            <div key={key}>
+                              <p className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-slate-300">
+                                <span aria-hidden="true">{meta.icon}</span>
+                                <span>{meta.label}</span>
+                              </p>
+                              <div
+                                role="group"
+                                aria-label={`${bridge.name}: ${meta.label}`}
+                                className={`grid gap-1 ${meta.allowsNone ? 'grid-cols-4' : 'grid-cols-3'}`}
                               >
-                                Коментар / причина
-                              </label>
-                              <input
-                                id={`bridge-comment-${bridge.id}`}
-                                type="text"
-                                maxLength={200}
-                                value={commentValue}
-                                onChange={(event) =>
-                                  setBridgeCommentDrafts((previous) => ({
-                                    ...previous,
-                                    [bridge.id]: event.target.value,
-                                  }))
-                                }
-                                placeholder="Напр. «Перекрито через ремонт»"
-                                disabled={busyKey !== null}
-                                className="h-9 w-full rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/30 disabled:opacity-60"
-                              />
+                                {meta.options.map((option) => {
+                                  const active = value === option.value;
+                                  return (
+                                    <button
+                                      key={option.value}
+                                      type="button"
+                                      aria-pressed={active}
+                                      disabled={busyKey !== null}
+                                      onClick={() =>
+                                        handleBridgeDraftChange(
+                                          bridge,
+                                          key,
+                                          option.value,
+                                        )
+                                      }
+                                      title={option.adminLabel}
+                                      className={`inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:cursor-not-allowed disabled:opacity-50 ${
+                                        active
+                                          ? 'border-sky-400 bg-sky-500/20 text-white'
+                                          : 'border-slate-700 bg-slate-950/50 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      <span aria-hidden="true">{option.emoji}</span>
+                                      <span className="truncate">{option.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
-                            <button
-                              type="submit"
-                              disabled={busyKey !== null}
-                              className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-sky-500 px-3 text-xs font-bold text-white transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
-                            >
-                              {busyKey === `bridge-comment:${bridge.id}`
-                                ? 'Збереження…'
-                                : 'Зберегти коментар'}
-                            </button>
-                          </form>
+                          );
+                        })}
+                      </div>
 
-                          <p className="mt-2 text-[10px] text-slate-500">
+                      <div className="mt-3 border-t border-slate-700/60 pt-3">
+                        <label
+                          htmlFor={`bridge-comment-${bridge.id}`}
+                          className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+                        >
+                          Коментар / причина
+                        </label>
+                        <textarea
+                          id={`bridge-comment-${bridge.id}`}
+                          rows={2}
+                          maxLength={200}
+                          value={draft.comment}
+                          onChange={(event) =>
+                            handleBridgeCommentDraftChange(bridge, event.target.value)
+                          }
+                          placeholder="Напр. «Перекрито через ремонт»"
+                          disabled={busyKey !== null}
+                          className="w-full resize-none rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/30 disabled:opacity-60"
+                        />
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[10px] text-slate-500">
                             Оновлено: {formatDateTime(bridge.updatedAt)}
                             {bridge.sourceName ? ` · ${bridge.sourceName}` : ''}
                           </p>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              );
-            })
+                          <button
+                            type="submit"
+                            disabled={busyKey !== null}
+                            className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3.5 text-xs font-bold text-white transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {saving
+                              ? 'Збереження…'
+                              : hasDraftChanges
+                                ? 'Зберегти статус мосту •'
+                                : 'Зберегти статус мосту'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </section>
       ) : null}

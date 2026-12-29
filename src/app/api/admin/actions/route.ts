@@ -289,6 +289,11 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
         source_name: ADMIN_BRIDGE_SOURCE_NAME,
       };
+      for (const [indicator, status] of Object.entries(parsed.indicators)) {
+        if (!status) continue;
+        const column = BRIDGE_INDICATOR_COLUMNS[indicator as keyof typeof BRIDGE_INDICATOR_COLUMNS];
+        if (column) update[column] = status;
+      }
       if (parsed.indicator && parsed.status) {
         const column = BRIDGE_INDICATOR_COLUMNS[parsed.indicator];
         update[column] = parsed.status;

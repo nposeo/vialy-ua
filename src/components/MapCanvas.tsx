@@ -2302,11 +2302,14 @@ export default function MapCanvas({
     for (const bridge of bridges) {
       if (markers.has(bridge.id)) continue;
 
+      const bridgeId = bridge.id;
       const element = createBridgeMarkerElement(bridge);
       element.addEventListener('click', (clickEvent) => {
         clickEvent.preventDefault();
         clickEvent.stopPropagation();
-        latestRef.current.onBridgeSelect?.(bridge);
+        const latestBridge =
+          (latestRef.current.bridges ?? []).find((item) => item.id === bridgeId) ?? bridge;
+        latestRef.current.onBridgeSelect?.(latestBridge);
       });
 
       const marker = new maplibre.Marker({ element, anchor: 'center' })

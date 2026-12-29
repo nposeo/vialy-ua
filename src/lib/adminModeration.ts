@@ -117,6 +117,8 @@ export type ParsedAdminAction =
       bridgeId: string;
       indicator: AdminBridgeIndicator | null;
       status: AdminBridgeStatus | null;
+      /** Пакетне оновлення всіх 5 індикаторів одним запитом. */
+      indicators: Partial<Record<AdminBridgeIndicator, AdminBridgeStatus>>;
       /** undefined — поле коментаря не передавали; null — очистити коментар. */
       comment: string | null | undefined;
     }
@@ -318,26 +320,49 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
     const rawIndicator = payload.indicator;
     const rawStatus = payload.status;
 
-    if (rawIndicator !== undefined || rawStatus !== undefined) {
-      if (
-        typeof rawIndicator !== 'string' ||
-        !(ADMIN_BRIDGE_INDICATORS as readonly string[]).includes(rawIndicator)
-      ) {
-        return { ok: false, error: 'Невідомий індикатор мосту.' };
-      }
-      indicator = rawIndicator as AdminBridgeIndicator;
+    const isKnownIndicator = (value: unknown): value is AdminBridgeIndicator =>
+      typeof value === 'string' &&
+      (ADMIN_BRIDGE_INDICATORS as readonly string[]).includes(value);
 
-      if (typeof rawStatus !== 'string') {
-        return { ok: false, error: 'Некоректний статус мосту.' };
-      }
-      const allowsNone = indicator === 'metro' || indicator === 'pedestrian';
+    const isAllowedStatus = (
+      key: AdminBridgeIndicator,
+      value: unknown,
+    ): value is AdminBridgeStatus => {
+      if (typeof value !== 'string') return false;
+      const allowsNone = key === 'metro' || key === 'pedestrian';
       const allowedStatuses: readonly string[] = allowsNone
         ? [...ADMIN_BRIDGE_STATUSES, 'none']
         : ADMIN_BRIDGE_STATUSES;
-      if (!allowedStatuses.includes(rawStatus)) {
+      return allowedStatuses.includes(value);
+    };
+
+    if (rawIndicator !== undefined || rawStatus !== undefined) {
+      if (!isKnownIndicator(rawIndicator)) {
+        return { ok: false, error: 'Невідомий індикатор мосту.' };
+      }
+      indicator = rawIndicator;
+
+      if (!isAllowedStatus(indicator, rawStatus)) {
         return { ok: false, error: 'Некоректний статус мосту.' };
       }
-      status = rawStatus as AdminBridgeStatus;
+      status = rawStatus;
+    }
+
+    const indicators: Partial<Record<AdminBridgeIndicator, AdminBridgeStatus>> = {};
+    const rawIndicators = payload.indicators ?? payload.statuses;
+    if (rawIndicators !== undefined) {
+      if (!isRecord(rawIndicators)) {
+        return { ok: false, error: 'Некоректні статуси мосту.' };
+      }
+      for (const [key, value] of Object.entries(rawIndicators)) {
+        if (!isKnownIndicator(key)) {
+          return { ok: false, error: 'Невідомий індикатор мосту.' };
+        }
+        if (!isAllowedStatus(key, value)) {
+          return { ok: false, error: 'Некоректний статус мосту.' };
+        }
+        indicators[key] = value;
+      }
     }
 
     let comment: string | null | undefined = undefined;
@@ -355,11 +380,11 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
       }
     }
 
-    if (!indicator && comment === undefined) {
+    if (!indicator && Object.keys(indicators).length === 0 && comment === undefined) {
       return { ok: false, error: 'Не вказано зміни для мосту.' };
     }
 
-    return { ok: true, action, bridgeId, indicator, status, comment };
+    return { ok: true, action, bridgeId, indicator, status, indicators, comment };
   }
 
   const rawRoadId = payload.roadId ?? payload.road_id;

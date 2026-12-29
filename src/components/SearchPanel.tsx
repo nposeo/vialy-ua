@@ -81,6 +81,10 @@ interface SearchPanelProps {
   routingError: string | null;
   /** Відкриває модальне вікно «Топ водіїв тижня» (кнопка з кубком у шапці на мобільних). */
   onOpenLeaderboard?: () => void;
+  /** Відкриває модальне вікно «🌉 Мости» зі списком мостів Києва та Дніпра. */
+  onOpenBridges?: () => void;
+  /** Кількість перекритих мостів для червоного індикатора на кнопці. */
+  closedBridgesCount?: number;
   /** Центрує карту на POI, вибраному зі списку «по дорозі». */
   onShowPoiOnMap: (poi: RoutePoi) => void;
 }
@@ -731,6 +735,8 @@ export default function SearchPanel({
   isRouting,
   routingError,
   onOpenLeaderboard,
+  onOpenBridges,
+  closedBridgesCount = 0,
   onShowPoiOnMap,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
@@ -818,6 +824,30 @@ export default function SearchPanel({
               <span aria-hidden="true">🏆</span>
             </button>
           )}
+          {onOpenBridges && (
+            <button
+              type="button"
+              onClick={onOpenBridges}
+              aria-label={
+                (closedBridgesCount ?? 0) > 0
+                  ? `Моніторинг мостів: ${closedBridgesCount} закрито. Відкрити список мостів`
+                  : 'Моніторинг мостів. Відкрити список мостів'
+              }
+              title="🌉 Мости"
+              className={`vialy-bridges-button relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-base leading-none shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                (closedBridgesCount ?? 0) > 0
+                  ? 'border-red-300 bg-red-50 hover:border-red-400 hover:bg-red-100'
+                  : 'border-sky-200 bg-sky-50 hover:border-sky-300 hover:bg-sky-100'
+              }`}
+            >
+              <span aria-hidden="true">🌉</span>
+              {(closedBridgesCount ?? 0) > 0 && (
+                <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold leading-4 text-white">
+                  {closedBridgesCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleExpand(false)}
@@ -840,7 +870,7 @@ export default function SearchPanel({
       className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:right-auto md:top-5 md:w-[400px]"
     >
       <div className="vialy-search-panel max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl md:max-h-[calc(100dvh-2.5rem)]">
-        <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-500/25">
               <RouteIcon className="h-5 w-5" aria-hidden="true" />
@@ -854,7 +884,7 @@ export default function SearchPanel({
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/roads"
               aria-label="Список трас України"
@@ -873,6 +903,29 @@ export default function SearchPanel({
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-lg leading-none shadow-sm transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
                 <span aria-hidden="true">🏆</span>
+              </button>
+            )}
+            {onOpenBridges && (
+              <button
+                type="button"
+                onClick={onOpenBridges}
+                aria-label={
+                  (closedBridgesCount ?? 0) > 0
+                    ? `Моніторинг мостів: ${closedBridgesCount} закрито. Відкрити список мостів`
+                    : 'Моніторинг мостів. Відкрити список мостів'
+                }
+                title="Моніторинг статусу мостів (Київ, Дніпро)"
+                className={`vialy-bridges-button inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-bold shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-3 ${
+                  (closedBridgesCount ?? 0) > 0
+                    ? 'border-red-300 bg-red-50 text-red-700 hover:border-red-400 hover:bg-red-100'
+                    : 'border-sky-200 bg-sky-50 text-sky-700 hover:border-sky-300 hover:bg-sky-100'
+                }`}
+              >
+                <span aria-hidden="true">🌉</span>
+                <span className="hidden sm:inline">
+                  Мости
+                  {(closedBridgesCount ?? 0) > 0 ? ` (${closedBridgesCount})` : ''}
+                </span>
               </button>
             )}
             <button

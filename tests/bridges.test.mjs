@@ -299,6 +299,69 @@ test('admin: parseAdminActionPayload приймає update_bridge (індика�
     assert.equal(commentUpdate.comment, 'Перекрито через ремонт');
   }
 
+  const batchUpdate = parseAdminActionPayload({
+    action: 'update_bridge',
+    bridgeId: 'kyiv-pivdennyi',
+    indicators: {
+      right_bank: 'closed',
+      left_bank: 'closed',
+      public_transport: 'closed',
+      metro: 'closed',
+      pedestrian: 'open',
+    },
+    comment: '  Перекрито через ремонт  ',
+  });
+  assert.equal(batchUpdate.ok, true);
+  if (batchUpdate.ok && batchUpdate.action === 'update_bridge') {
+    assert.equal(batchUpdate.indicators.right_bank, 'closed');
+    assert.equal(batchUpdate.indicators.left_bank, 'closed');
+    assert.equal(batchUpdate.indicators.public_transport, 'closed');
+    assert.equal(batchUpdate.indicators.metro, 'closed');
+    assert.equal(batchUpdate.indicators.pedestrian, 'open');
+    assert.equal(batchUpdate.comment, 'Перекрито через ремонт');
+  }
+
+  assert.equal(
+    parseAdminActionPayload({
+      action: 'update_bridge',
+      bridgeId: 'x',
+      indicators: { metro: 'none', pedestrian: 'none' },
+    }).ok,
+    true,
+  );
+  assert.equal(
+    parseAdminActionPayload({
+      action: 'update_bridge',
+      bridgeId: 'x',
+      indicators: { right_bank: 'none' },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseAdminActionPayload({
+      action: 'update_bridge',
+      bridgeId: 'x',
+      indicators: { unknown: 'open' },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseAdminActionPayload({
+      action: 'update_bridge',
+      bridgeId: 'x',
+      indicators: { metro: 'bad' },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseAdminActionPayload({
+      action: 'update_bridge',
+      bridgeId: 'x',
+      indicators: {},
+    }).ok,
+    false,
+  );
+
   const clearComment = parseAdminActionPayload({
     action: 'update_bridge',
     bridgeId: 'dnipro-tsentralnyi',
