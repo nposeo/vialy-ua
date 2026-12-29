@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import {
   ADMIN_BRIDGE_SOURCE_NAME,
   BRIDGE_CATALOG,
+  BRIDGE_SYNC_INTERVAL_MS,
   MOSTYKYIV_SOURCE_NAME,
   extractTelegramMessageTexts,
+  isBridgesSyncStale,
   mapBridgeRow,
   mergeBridgeUpdate,
   parseBridgeReportPayload,
@@ -406,6 +408,42 @@ test('admin: parseAdminActionPayload приймає update_bridge (індика�
       status: 'open',
       comment: 'a'.repeat(201),
     }).ok,
+    false,
+  );
+});
+
+test('bridges: isBridgesSyncStale перевіряє 5-хвилинну свіжість київських мостів', () => {
+  const now = Date.parse('2026-12-30T12:00:00.000Z');
+  const kyivFresh = {
+    ...BRIDGE_CATALOG.find((bridge) => bridge.city === 'kyiv'),
+    updatedAt: '2026-12-30T11:57:00.000Z',
+  };
+  const kyivStale = {
+    ...BRIDGE_CATALOG.find((bridge) => bridge.city === 'kyiv'),
+    updatedAt: '2026-12-30T11:54:59.000Z',
+  };
+  const dniproFresh = {
+    ...BRIDGE_CATALOG.find((bridge) => bridge.city === 'dnipro'),
+    updatedAt: '2026-12-30T11:59:30.000Z',
+  };
+
+  // Свіжий Київ — синхронізація не потрібна, навіть якщо Дніпро старий/свіжий.
+  assert.equal(isBridgesSyncStale([kyivFresh, dniproFresh], now), false);
+  // Найсвіжіший київський запис старіший за 5 хвилин — час синхронізувати.
+  assert.equal(isBridgesSyncStale([kyivStale], now), true);
+  // Немає київських мостів або некоректна дата — вважаємо застарілим.
+  assert.equal(isBridgesSyncStale([dniproFresh], now), true);
+  assert.equal(isBridgesSyncStale([], now), true);
+  assert.equal(
+    isBridgesSyncStale([{ ...kyivFresh, updatedAt: '' }], now),
+    true,
+  );
+  // Рівно 5 хвилин — ще не застаріло (строго більше).
+  assert.equal(
+    isBridgesSyncStale(
+      [{ ...kyivFresh, updatedAt: new Date(now - BRIDGE_SYNC_INTERVAL_MS).toISOString() }],
+      now,
+    ),
     false,
   );
 });

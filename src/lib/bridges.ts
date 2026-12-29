@@ -684,4 +684,25 @@ export function getBridgeIndicatorColumn(indicator: BridgeIndicatorKey): string 
   return BRIDGE_INDICATOR_COLUMNS[indicator];
 }
 
+/** Інтервал автоматичної синхронізації мостів Києва з @mostykyiv (5 хвилин). */
+export const BRIDGE_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
+ * Чи застаріли дані київських мостів: беремо найсвіжіший `updated_at` серед
+ * мостів Києва; якщо його немає або минуло більше за 5 хвилин — час синхронізувати.
+ */
+export function isBridgesSyncStale(
+  bridges: readonly Bridge[],
+  nowMs: number = Date.now(),
+): boolean {
+  let freshest = Number.NEGATIVE_INFINITY;
+  for (const bridge of bridges) {
+    if (bridge.city !== 'kyiv') continue;
+    const ts = Date.parse(bridge.updatedAt);
+    if (Number.isFinite(ts) && ts > freshest) freshest = ts;
+  }
+  if (!Number.isFinite(freshest)) return true;
+  return nowMs - freshest > BRIDGE_SYNC_INTERVAL_MS;
+}
+
 export type { Bridge, BridgeCity, BridgeIndicatorKey, BridgeIndicatorStatus, BridgeStatus };

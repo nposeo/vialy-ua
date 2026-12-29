@@ -1,8 +1,1 @@
-{
-  "crons": [
-    {
-      "path": "/api/bridges/sync",
-      "schedule": "*/5 * * * *"
-    }
-  ]
-}
+{}
