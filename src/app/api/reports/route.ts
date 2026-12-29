@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import {
   buildClientHash,
   DRIVE_SESSION_RATE_LIMIT,
@@ -12,9 +12,13 @@ import {
   DRIVE_SESSION_BONUS_POINTS,
   parseDriveSessionPayload,
 } from '@/lib/potholeDetector';
+import { findRoadInCatalog } from '@/lib/roadsCatalog';
+import { resolveSiteUrl } from '@/lib/siteUrl';
 import { consumeSpamSlot } from '@/lib/spamRateLimit';
 import { getSupabaseClient } from '@/lib/supabase';
+import { buildTelegramRoadDegradationMessage } from '@/lib/telegram';
 import { parseSubmitRoadReportResult } from '@/services/ratingsService';
+import { notifyRoadSubscribers } from '@/services/telegramService';
 import { validateCommentSpam } from '@/utils/spamFilter';
 import {
   MAX_REPORT_COMMENT_LENGTH,
@@ -238,6 +242,49 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const result = parseSubmitRoadReportResult(data, deviceId);
+
+    // Сповіщення підписників траси про погіршення стану надсилаємо після
+    // відправки відповіді, щоб не затримувати водія.
+    const criticalTags = new Set<string>([
+      'Ями',
+      'Ожеледиця',
+      'Слизько',
+      'Ремонт дороги',
+      'Ями (авто-детектор)',
+    ]);
+    const isCriticalReport =
+      rating <= 2 ||
+      tags.some((tag) => criticalTags.has(tag) || tag === 'Ями (авто-детектор)');
+
+    if (isCriticalReport) {
+      const reportRoadId = roadId;
+      const reportRating = rating;
+      const reportTags = [...tags];
+      after(async () => {
+        try {
+          const feature = await findRoadInCatalog(reportRoadId);
+          const roadRef =
+            typeof feature?.properties.ref === 'string' ? feature.properties.ref.trim() : '';
+          if (!feature || !roadRef) return;
+          const roadName =
+            typeof feature.properties.name === 'string' && feature.properties.name.trim()
+              ? feature.properties.name.trim()
+              : roadRef;
+          const link = `${resolveSiteUrl().origin}/?road=${encodeURIComponent(reportRoadId)}`;
+          const message = buildTelegramRoadDegradationMessage({
+            roadRef,
+            roadName,
+            score: reportRating,
+            tags: reportTags,
+            link,
+          });
+          await notifyRoadSubscribers(roadRef, message);
+        } catch (error) {
+          console.error('Telegram report notification failed:', error);
+        }
+      });
+    }
+
     return jsonResponse(result);
   } catch (error) {
     console.error('Report creation failed:', error);

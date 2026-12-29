@@ -38,6 +38,10 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=<publishable/anon key>
 SUPABASE_SERVICE_ROLE_KEY=<secret service_role key>
 ADMIN_PASSWORD=<пароль адміністратора>
 NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
+TELEGRAM_BOT_TOKEN=<токен від @BotFather>
+NEXT_PUBLIC_TELEGRAM_BOT_USERNAME=<username бота без @>
+TELEGRAM_WEBHOOK_SECRET=<необов'язковий секрет webhook>
+TELEGRAM_WEBHOOK_URL=<необов'язкова явна HTTPS-адреса webhook>
 ```
 
 - За замовчуванням у коді використовується `https://demotiles.maplibre.org/style.json`, але його тайли містять лише межі країн, тому для повноцінної підкладки вказано безкоштовний світлий стиль **CARTO Positron** (дані OpenStreetMap).
@@ -47,12 +51,17 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
 - `SUPABASE_SERVICE_ROLE_KEY` — секретний `service_role` ключ Supabase (Project Settings → API). Потрібен лише серверним API-маршрутам `/api/admin/*` і ніколи не використовується в `NEXT_PUBLIC_*` чи клієнтських компонентах.
 - `ADMIN_PASSWORD` — пароль для входу в адмін-панель `/admin`. Якщо він містить символ `$`, у файлі `.env.local` його слід екранувати як `\$` (наприклад, `ADMIN_PASSWORD=abc\$123`), бо Next.js розгортає змінні в `.env*`; на Vercel змінні оточення зберігаються буквально.
 - `NEXT_PUBLIC_SITE_URL` — необов'язкова публічна адреса сайту (наприклад, `https://vialy.ua`) для формування абсолютних URL у `og:image`/`twitter:image`, `canonical`, `sitemap.xml` і `robots.txt`. На Vercel використовуються `VERCEL_PROJECT_PRODUCTION_URL` (продакшн-домен) і `VERCEL_URL`, локально — `http://localhost:3000`; під час запиту `og:image`/metadata додатково прив'язується до фактичного хоста. Якщо домен налаштовано, варто явно вказати `NEXT_PUBLIC_SITE_URL`, щоб Telegram коректно завантажував прев'ю, а пошуковики бачили правильний домен у sitemap.
+- `TELEGRAM_BOT_TOKEN` — секретний токен бота від [@BotFather](https://t.me/BotFather) для Telegram Bot API (надсилання повідомлень, `setWebhook`). Ніколи не додавайте префікс `NEXT_PUBLIC_`.
+- `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` — публічний username бота без `@` (наприклад, `vialy_ua_bot`). З нього формується deep-link `https://t.me/<username>?start=road_<ref>` для кнопки «🔔 Підписатися на трасу в Telegram» у картці ділянки та на сторінці траси. Якщо змінна порожня, кнопки не показуються.
+- `TELEGRAM_WEBHOOK_SECRET` — необов'язковий секрет: якщо задано, webhook приймає лише запити із заголовком `X-Telegram-Bot-Api-Secret-Token`, а Telegram отримує його під час `setWebhook`.
+- `TELEGRAM_WEBHOOK_URL` — необов'язкова явна HTTPS-адреса webhook; за замовчуванням `/api/telegram/setup` формує `${NEXT_PUBLIC_SITE_URL}/api/telegram/webhook` або використовує хост вхідного запиту.
+- Після налаштування змінних зареєструйте webhook одноразовим запитом `GET /api/telegram/setup?password=<ADMIN_PASSWORD>` (також приймає заголовок `x-admin-password`, Bearer-токен або cookie адміністратора) — ендпоінт викликає Telegram `setWebhook` і повертає JSON із результатом. Для продакшну потрібен публічний HTTPS-домен.
 - Якщо Supabase не налаштовано або ключі некоректні, застосунок працює в демо-режимі на оцінках із `roads.geojson`, показує попередження в легенді та вимикає надсилання відгуків.
 
 ### Налаштування Supabase
 
 1. Створіть безкоштовний проєкт на [supabase.com](https://supabase.com/).
-2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події), **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття), **`supabase/migrations/20261225_drive_mode.sql`** (етап 11 — режим «Детектор ям»: дробові оцінки в `road_reports`, таблиця `drive_sessions` і RPC `submit_drive_session`) та **`supabase/migrations/20261227_road_paint.sql`** (етап 15 — режим «🖌️ Закрасити ділянку»: RPC `submit_road_paint` для пакетної оцінки ділянок). Усі міграції ідемпотентні; без міграції етапу 9 не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів), без міграції етапу 11 — пакетна публікація звітів поїздки, а без міграції етапу 15 — збереження оцінки відрізка (`/api/reports/batch` поверне 503 із підказкою). Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему. Те саме стосується `road_reports.rating` у міграції етапу 11: колонка конвертується у `numeric(3,2)`, щоб приймати оцінки `1.5`, `3.0`, `5.0`.
+2. Відкрийте **SQL Editor** і виконайте `supabase/schema.sql` (скрипт ідемпотентний; на актуальній схемі його можна запускати повторно без втрати оцінок). Якщо база вже налаштована на попередніх етапах, достатньо застосувати міграції `supabase/migrations/20261222_gamification.sql` (етап 5), `supabase/migrations/20261223_road_events.sql` (етап 7 — живі події), **`supabase/migrations/20261224_antispam_moderation.sql`** (етап 9 — антиспам, rate limit, скарги й автоскриття), **`supabase/migrations/20261225_drive_mode.sql`** (етап 11 — режим «Детектор ям»: дробові оцінки в `road_reports`, таблиця `drive_sessions` і RPC `submit_drive_session`) **`supabase/migrations/20261227_road_paint.sql`** (етап 15 — режим «🖌️ Закрасити ділянку»: RPC `submit_road_paint` для пакетної оцінки ділянок) та **`supabase/migrations/20261228_telegram_subscriptions.sql`** (етап 16 — Telegram-бот: таблиця `telegram_subscriptions` для підписок на траси, закрита RLS і доступна лише через `service_role`). Усі міграції ідемпотентні; без міграції етапу 9 не працюватимуть RPC `consume_spam_slot`, `flag_road_report` і `flag_road_event` (скарги та атомарний ліміт запитів), без міграції етапу 11 — пакетна публікація звітів поїздки, без міграції етапу 15 — збереження оцінки відрізка (`/api/reports/batch` поверне 503 із підказкою), а без міграції етапу 16 — підписки та сповіщення Telegram-бота. Якщо в базі залишилася несумісна чернетка `road_events` (наприклад, з `id` типу `uuid`), міграція етапу 7 автоматично перебудує її під актуальну схему. Те саме стосується `road_reports.rating` у міграції етапу 11: колонка конвертується у `numeric(3,2)`, щоб приймати оцінки `1.5`, `3.0`, `5.0`.
 3. Скопіюйте **Project URL** і **publishable/anon key** у `.env.local`.
 4. Перезапустіть `npm run dev`.
 
@@ -207,6 +216,11 @@ NEXT_PUBLIC_SITE_URL=https://<ваш-домен>
   - три статуси якості: 🟢 **Гарна дорога** (`rating: 4.5`, `#22c55e`), 🟡 **Є ями / Середня** (`rating: 3.0`, `#eab308`), 🔴 **Розбита / Ями** (`rating: 1.5`, `#ef4444`); кожен статус одразу перефарбовує передпрогляд виділених ділянок (лінія `line-width: 8` з білою каймою);
   - два способи виділення: **«📍 Від точки до точки»** (маркери точок А і Б; тисніть на початок ділянки, потім на кінець — геометрія дороги будується через `/api/route`, спрощується `turf.simplify`, а `@turf/turf` знаходить усі сегменти `roads.geojson`, що перетинаються з маршрутом або лежать у коридорі до **40 м**, включно з дорогами без номера) та **«👆 Провести пальцем»** (затисніть палець/мишку й ведіть уздовж дороги: `dragPan` вимкнено, на контейнері карти `touch-action: none`, щоб `touchmove` не скролив сторінку; `queryRenderedFeatures` у радіусі **15 px** збирає унікальні `roadIds` під курсором і підсвічує їх одразу);
   - максимум **50 ділянок** за одну оцінку; після виділення хоча б однієї ділянки з’являється кнопка **«Зберегти для {N} ділянок»**: `POST /api/reports/batch` перевіряє honeypot і rate limit (`road_paint`, 6 пакетів за 60 хвилин), а RPC `submit_road_paint` атомарно оновлює `road_ratings`, додає відгуки й нараховує **+5 балів** за ділянку (максимум **+50**); після успіху показується повідомлення *«✅ Дякуємо! Оновлено стан {N} ділянок дороги»*, оцінки одразу потрапляють у `localRatings`, тож карта перефарбовується без перезавантаження.
+- **Telegram-бот для підписки на траси** (етап 16):
+  - у картці ділянки (`RoadDrawer`) і на SEO-сторінці `/roads/{ref}` є кнопка **«🔔 Підписатися на трасу в Telegram»**, яка відкриває deep-link `https://t.me/{NEXT_PUBLIC_TELEGRAM_BOT_USERNAME}?start=road_{ref}` у новій вкладці;
+  - webhook `POST /api/telegram/webhook` приймає оновлення Telegram: `/start` показує українське привітання й можливості бота, deep-link `/start road_Н-31` одразу зберігає підписку в `telegram_subscriptions` і відповідає підтвердженням, текстове введення номера (`Н-08`, `M-05`) нормалізує латиницю `M/H/P/T` → `М/Н/Р/Т`, перевіряє наявність траси в `roads.geojson` і оформлює підписку (або пропонує inline-кнопку відписки, якщо вже підписано), `/list` показує активні підписки з кнопками **«❌ Відписатися від Н-31»**, натискання яких видаляє підписку;
+  - тригери сповіщень виконуються асинхронно через `after()` і не затримують відповіді API: `POST /api/reports` після успішного `submit_road_report` сповіщає підписників траси про погіршення стану при оцінці `<= 2` або критичних тегах (`Ями`, `Ожеледиця`, `Ремонт дороги`, `Ями (авто-детектор)`), а `POST /api/events` для нових подій `ДТП`, `Ожеледиця`, `Ремонт`, `Небезпечна яма` знаходить найближчу трасу в радіусі **150 м** через `@turf/turf` і надсилає сповіщення з типом, коментарем і посиланням на карту;
+  - `GET /api/telegram/setup` (захищений `ADMIN_PASSWORD`) викликає `setWebhook` для реєстрації вебхука; якщо Telegram повертає `403` під час розсилки (бот заблокований), підписка автоматично видаляється.
 - **PWA та офлайн-режим**: застосунок встановлюється на головний екран Android та iOS і відкривається в standalone-режимі без рамок браузера; плашка встановлення сама визначає платформу, а закриття запам’ятовується на 7 днів. `roads.geojson`, чанки `local_roads/*`, `local_roads_index.json`, статика, стиль карти та переглянуті тайли (до 200) кешуються Service Worker (`VERSION='v8'`), тож карта з оцінками трас відкривається й за слабкого або відсутнього інтернету.
 - Стани завантаження (скелетони), помилки з кнопкою «Спробувати ще раз», доступні ролі (`combobox`, `listbox`, `radiogroup`, `dialog`, `alert`, `status`).
 
@@ -324,6 +338,7 @@ supabase/
     20261224_antispam_moderation.sql # міграція етапу 9: spam_logs, rate limit, скарги, автоскриття
     20261225_drive_mode.sql     # міграція етапу 11: дробові оцінки, drive_sessions, submit_drive_session
     20261227_road_paint.sql     # міграція етапу 15: RPC submit_road_paint для оцінки відрізка
+    20261228_telegram_subscriptions.sql # міграція етапу 16: підписки Telegram на траси
 tests/
   antiSpam.test.mjs             # honeypot, time-to-submit, client_hash, normalizeDeviceId
   spamFilter.test.mjs           # URL/телефони/лайка/реклама/повтори, позивні
@@ -331,6 +346,7 @@ tests/
   admin.test.mjs                # адмін-авторизація, рейтинги, пошук ділянок, валідація дій
   potholeDetector.test.mjs      # детектор ям: гравітація, чутливість, cooldown, групування, валідація звіту
   pois.test.mjs                 # формат/підписи POI та обробка raw_pois.geojson скриптом
+  telegram.test.mjs             # нормалізація трас, deep-link, тексти сповіщень, міграція
 scripts/
   copy-maplibre-worker.mjs      # postinstall-копіювання воркера
   build_ukraine_full.js         # повна генерація мережі України з Geofabrik (основний GeoJSON + L-чанки + індекс)
@@ -393,6 +409,7 @@ src/
     pois.ts                     # константи, підписи та форматування км/маркерів АЗС і шиномонтажів
     roadsCatalog.ts             # серверне читання public/roads.geojson для метаданих/OG/SEO
     siteUrl.ts                  # базовий URL для metadata, sitemap.xml і robots.txt
+    telegram.ts                 # нормалізація ref, українські тексти бота, deep-link
   services/
     camerasService.ts           # нормалізація cameras.geojson, українські підписи напрямків
     eventsService.ts            # активні події, публікація (+15 балів), голосування за події
@@ -406,6 +423,7 @@ src/
     roadPreviewService.ts       # дані ділянки для метаданих/OG: Supabase або fallback із GeoJSON
     roadSeoService.ts           # агрегація трас за ref, рейтинги, каталог, останні відгуки для SEO
     routingService.ts           # запити до /api/route, оцінка перетинів, камери на маршруті, вибір маршруту
+    telegramService.ts          # Telegram Bot API, розсилка підписникам, найближча траса (150 м)
   types/
     camera.ts                   # типи камер і камер на маршруті
     event.ts                    # типи живих подій, метадані емодзі, попередження маршруту

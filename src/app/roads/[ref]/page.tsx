@@ -3,11 +3,15 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
-import { ChevronRight, MapPin, Star } from 'lucide-react';
+import { Bell, ChevronRight, MapPin, Star } from 'lucide-react';
 import RatingStars from '@/components/RatingStars';
 import { SeoFooter, SeoHeader } from '@/components/SeoHeader';
 import { findRoadsByRef } from '@/lib/roadsCatalog';
 import { resolveRequestSiteUrl, resolveSiteUrl } from '@/lib/siteUrl';
+import {
+  TELEGRAM_SUBSCRIBE_BUTTON_LABEL,
+  buildTelegramSubscriptionUrl,
+} from '@/lib/telegram';
 import {
   getRoadDetail,
   normalizeRoadRef,
@@ -362,6 +366,24 @@ async function RoadDetailContent({ roadRef }: { roadRef: string }) {
               <span aria-hidden="true">🗺️</span>
               Відкрити трасу {road.ref} на інтерактивній карті
             </Link>
+            {(() => {
+              const telegramUrl = buildTelegramSubscriptionUrl(
+                road.ref,
+                process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME,
+              );
+              if (!telegramUrl) return null;
+              return (
+                <a
+                  href={telegramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-sky-500/20 transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 active:scale-[0.99]"
+                >
+                  <Bell className="h-4 w-4" aria-hidden="true" />
+                  {TELEGRAM_SUBSCRIBE_BUTTON_LABEL}
+                </a>
+              );
+            })()}
             <Link
               href="/roads"
               className="mt-2.5 inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950/40 px-4 py-2 text-xs font-bold text-slate-300 transition hover:border-slate-500 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"

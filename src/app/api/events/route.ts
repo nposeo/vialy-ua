@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import {
   buildClientHash,
   EVENT_RATE_LIMIT,
@@ -7,14 +7,29 @@ import {
   normalizeDeviceId,
   validateFormTiming,
 } from '@/lib/antiSpam';
+import { resolveSiteUrl } from '@/lib/siteUrl';
 import { consumeSpamSlot } from '@/lib/spamRateLimit';
 import { getSupabaseClient } from '@/lib/supabase';
+import { buildTelegramRoadEventMessage } from '@/lib/telegram';
 import { parseCreateRoadEventResult } from '@/services/eventsService';
+import {
+  findNearestNumberedRoad,
+  notifyRoadSubscribers,
+} from '@/services/telegramService';
 import { validateCommentSpam } from '@/utils/spamFilter';
 import {
   MAX_ROAD_EVENT_COMMENT_LENGTH,
+  ROAD_EVENT_TYPE_META,
   isRoadEventType,
+  type RoadEventType,
 } from '@/types/event';
+
+const NOTIFIABLE_EVENT_TYPES = new Set<RoadEventType>([
+  'repair',
+  'ice',
+  'accident',
+  'pothole',
+]);
 
 const RATE_LIMIT_MESSAGE = 'Забагато запитів. Спробуйте пізніше';
 const DB_TIMEOUT_MS = 12_000;
@@ -122,6 +137,32 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const result = parseCreateRoadEventResult(data, deviceId);
+
+    // Сповіщення підписників найближчої траси (у радіусі 150 м) надсилаємо
+    // асинхронно після відповіді, щоб не затримувати публікацію події.
+    if (NOTIFIABLE_EVENT_TYPES.has(type)) {
+      const eventLat = lat;
+      const eventLng = lng;
+      const eventType = type;
+      const eventComment = comment;
+      after(async () => {
+        try {
+          const nearest = await findNearestNumberedRoad(eventLat, eventLng, 150);
+          if (!nearest) return;
+          const link = `${resolveSiteUrl().origin}/?road=${encodeURIComponent(nearest.segmentId)}`;
+          const message = buildTelegramRoadEventMessage({
+            roadRef: nearest.ref,
+            eventLabel: ROAD_EVENT_TYPE_META[eventType].shortLabel,
+            comment: eventComment.length > 0 ? eventComment : null,
+            link,
+          });
+          await notifyRoadSubscribers(nearest.ref, message);
+        } catch (error) {
+          console.error('Telegram event notification failed:', error);
+        }
+      });
+    }
+
     return jsonResponse(result);
   } catch (error) {
     console.error('Event creation failed:', error);

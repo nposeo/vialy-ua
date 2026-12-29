@@ -11,6 +11,7 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  Bell,
   CheckCircle2,
   Loader2,
   MapPin,
@@ -28,6 +29,10 @@ import { length } from '@turf/turf';
 import { useRoadReports } from '@/hooks/useRoadReports';
 import { formatCooldown, getRatingCooldownRemainingMs, markRoadRated } from '@/lib/ratingCooldown';
 import { supabaseStatus } from '@/lib/supabase';
+import {
+  TELEGRAM_SUBSCRIBE_BUTTON_LABEL,
+  buildTelegramSubscriptionUrl,
+} from '@/lib/telegram';
 import {
   DEFAULT_NICKNAME,
   NICKNAME_MAX_LENGTH,
@@ -630,6 +635,24 @@ export default function RoadDrawer({
             <Share2 className="h-4 w-4" aria-hidden="true" />
             Поділитися ділянкою
           </button>
+          {(() => {
+            const telegramUrl = buildTelegramSubscriptionUrl(
+              properties.ref,
+              process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME,
+            );
+            if (!telegramUrl) return null;
+            return (
+              <a
+                href={telegramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm shadow-sky-500/20 transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              >
+                <Bell className="h-4 w-4" aria-hidden="true" />
+                {TELEGRAM_SUBSCRIBE_BUTTON_LABEL}
+              </a>
+            );
+          })()}
           <div aria-live="polite">
             {shareFeedback?.kind === 'success' && (
               <p
