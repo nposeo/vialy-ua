@@ -771,6 +771,11 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Закріплений футер мобільної картки: 12px відступ + safe-area iPhone. */
+.pb-safe {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
 /** Анімація звукового попередження сильного удару в режимі «Детектор ям». */
 @keyframes vialy-drive-flash-high {
   0%,

@@ -230,6 +230,8 @@ export default function HomeClient() {
 
   const [mode, setMode] = useState<RouteMode>('fast');
   const [routes, setRoutes] = useState<RouteAlternative[]>([]);
+  // Маршрут, який користувач явно обрав кліком по сірій альтернативі на карті.
+  const [selectedRouteOverride, setSelectedRouteOverride] = useState<string | null>(null);
   const [poiFocus, setPoiFocus] = useState<{ poi: RoutePoi; requestId: number } | null>(null);
   const poiFocusRequestRef = useRef(0);
   const [isRouting, setIsRouting] = useState(false);
@@ -628,6 +630,7 @@ export default function HomeClient() {
         );
         if (!active) return;
         setRoutes(alternatives);
+        setSelectedRouteOverride(null);
       } catch (error: unknown) {
         if (!active) return;
         const isAbort = error instanceof DOMException && error.name === 'AbortError';
@@ -665,8 +668,22 @@ export default function HomeClient() {
     );
   }, [roads, cameras, roadEvents, bridges]);
 
-  const selectedRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
+  const bestRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
+  const selectedRoute = useMemo(() => {
+    if (!selectedRouteOverride) return bestRoute;
+    return routes.find((route) => route.id === selectedRouteOverride) ?? bestRoute;
+  }, [routes, selectedRouteOverride, bestRoute]);
   const selectedRouteId = selectedRoute?.id ?? null;
+
+  const handleRouteSelect = useCallback((routeId: string) => {
+    setSelectedRouteOverride(routeId);
+  }, []);
+
+  const handleModeChange = useCallback((nextMode: RouteMode) => {
+    setMode(nextMode);
+    // Зміна режиму знову обирає оптимальний маршрут («Швидкий» або «Комфорт»).
+    setSelectedRouteOverride(null);
+  }, []);
 
   // Камери, що лежать на активному маршруті, підсвічуються на карті.
   const highlightedCameraIds = useMemo<ReadonlySet<string>>(
@@ -741,6 +758,7 @@ export default function HomeClient() {
 
   const clearRouteState = useCallback(() => {
     setRoutes([]);
+    setSelectedRouteOverride(null);
     setPoiFocus(null);
     setRoutingError(null);
     setIsRouting(false);
@@ -1143,6 +1161,7 @@ export default function HomeClient() {
         highlightedCameraIds={highlightedCameraIds}
         routes={routes}
         selectedRouteId={selectedRouteId}
+        onRouteSelect={handleRouteSelect}
         focusedPoi={poiFocus}
         selectedRoadId={selectedRoadId}
         focusRoadId={focusRoadId}
@@ -1190,7 +1209,7 @@ export default function HomeClient() {
         onReset={handleResetRoute}
         onRetry={handleRetry}
         mode={mode}
-        onModeChange={setMode}
+        onModeChange={handleModeChange}
         routes={routes}
         selectedRoute={selectedRoute}
         isRouting={isRouting}

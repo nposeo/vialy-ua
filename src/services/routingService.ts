@@ -14,7 +14,12 @@ import {
   normalizePoiCoordinates,
 } from '@/lib/pois';
 import type { CameraFeature, RouteCamera } from '@/types/camera';
-import { isBridgeClosed, type Bridge } from '@/types/bridge';
+import type { Bridge } from '@/types/bridge';
+import {
+  findClosedBridgesOnRoute,
+  findDetourBridgeForClosedRoutes,
+  getRouteDurationPenaltySeconds,
+} from '@/lib/routeBridgePolicy';
 import {
   ROAD_EVENT_ROUTE_RADIUS_KM,
   isRoadEventActive,
@@ -27,7 +32,6 @@ import type {
   MatchedRoad,
   RoadFeature,
   RouteAlternative,
-  RouteClosedBridge,
   RouteMode,
 } from '@/types/road';
 
@@ -280,6 +284,7 @@ export async function fetchOsrmRoutes(
   origin: MapPoint,
   destination: MapPoint,
   signal?: AbortSignal,
+  via?: MapPoint,
 ): Promise<OsrmRoute[]> {
   // Запит іде через серверний проксі /api/route, щоб уникнути CORS/User-Agent
   // обмежень публічного OSRM у продакшні.
@@ -289,6 +294,11 @@ export async function fetchOsrmRoutes(
     lon2: destination.lng.toFixed(6),
     lat2: destination.lat.toFixed(6),
   });
+  // Необов’язкова проміжна точка (наприклад, відкритий міст для об’їзду).
+  if (via) {
+    params.set('viaLon', via.lng.toFixed(6));
+    params.set('viaLat', via.lat.toFixed(6));
+  }
 
   const response = await fetch(`${ROUTE_ENDPOINT}?${params.toString()}`, {
     method: 'GET',
@@ -753,31 +763,6 @@ function findEventsOnRoute(
  * і накопичує середній рейтинг та штрафний час. Також збирає камери автофіксації
  * в радіусі 50 м від лінії маршруту та активні події в радіусі 100 м.
  */
-/** Радіус, у межах якого перекритий міст вважається таким, що на маршруті (100 м). */
-const BRIDGE_MATCH_RADIUS_KM = 0.1;
-
-/**
- * Знаходить перекриті мости в радіусі 100 м від лінії маршруту.
- * Точна відстань перевіряється через @turf/turf `pointToLineDistance`.
- */
-function findClosedBridgesOnRoute(
-  routeLine: Feature<LineString>,
-  bridges: readonly Bridge[],
-): RouteClosedBridge[] {
-  if (bridges.length === 0) return [];
-
-  const matches: RouteClosedBridge[] = [];
-  for (const bridge of bridges) {
-    if (!isBridgeClosed(bridge)) continue;
-    const bridgePoint = point([bridge.lng, bridge.lat]);
-    const distanceKm = pointToLineDistance(bridgePoint, routeLine, { units: 'kilometers' });
-    if (distanceKm <= BRIDGE_MATCH_RADIUS_KM) {
-      matches.push({ id: bridge.id, name: bridge.name });
-    }
-  }
-  return matches;
-}
-
 function evaluateRoute(
   route: OsrmRoute,
   index: RoadIndex,
@@ -795,14 +780,16 @@ function evaluateRoute(
   const routeGeometryIndex = buildRouteGeometryIndex(coordinates, cumulative);
   const eventsOnRoute = findEventsOnRoute(routeLine, events);
   const closedBridgesOnRoute = findClosedBridgesOnRoute(routeLine, bridges);
+  const bridgePenaltySeconds = getRouteDurationPenaltySeconds(closedBridgesOnRoute);
   const poisOnRoute =
     pois.length > 0 ? findPoisOnRouteIndexed(routeGeometryIndex, pois) : [];
   const camerasOnRoute =
     cameras.length > 0 ? findCamerasOnRoute(routeGeometryIndex, cameras) : [];
 
+  const baseDuration = route.duration;
   const sampleCount = Math.max(1, Math.min(MAX_SAMPLES, Math.ceil(totalDistanceKm / MIN_SLICE_KM)));
   const sliceKm = totalDistanceKm / sampleCount;
-  const sliceDuration = route.duration / sampleCount;
+  const sliceDuration = baseDuration / sampleCount;
   const kmScale = geometricKm > 0 ? geometricKm / Math.max(totalDistanceKm, 1e-6) : 1;
 
   let weightedRating = 0;
@@ -840,7 +827,10 @@ function evaluateRoute(
       type: 'LineString',
       coordinates,
     },
-    duration: route.duration,
+    // Час OSRM без штрафу за перекриті мости — потрібен для перерахунку метрик.
+    baseDuration,
+    // До duration додаємо +10 годин, щоб і «Швидкий», і «Комфорт» обрали об’їзд.
+    duration: baseDuration + bridgePenaltySeconds,
     distance: route.distance,
     cameras: camerasOnRoute,
     events: eventsOnRoute,
@@ -849,7 +839,7 @@ function evaluateRoute(
     metrics: {
       avgRating:
         ratedDistanceKm > 0 ? Math.round((weightedRating / ratedDistanceKm) * 100) / 100 : 0,
-      penaltyDuration,
+      penaltyDuration: penaltyDuration + bridgePenaltySeconds,
       ratedDistanceKm,
       totalDistanceKm,
       coverage: totalDistanceKm > 0 ? ratedDistanceKm / totalDistanceKm : 0,
@@ -886,9 +876,45 @@ export async function buildRouteAlternatives(
   const preparedRoads = prepareRoads(roads);
   const index = buildRoadIndex(preparedRoads);
 
-  return rawRoutes.map((route, routeIndex) =>
+  const baseRoutes = rawRoutes.map((route, routeIndex) =>
     evaluateRoute(route, index, `route-${routeIndex}`, cameras, events, pois, bridges),
   );
+
+  // Якщо ВСІ базові альтернативи проходять через перекритий міст,
+  // повторюємо запит OSRM через найближчий відкритий міст того ж міста.
+  const detourBridge = findDetourBridgeForClosedRoutes(
+    baseRoutes.map((route) => route.closedBridges),
+    bridges,
+  );
+  if (!detourBridge) return baseRoutes;
+
+  try {
+    const detourRawRoutes = await fetchOsrmRoutes(origin, destination, signal, {
+      lng: detourBridge.lng,
+      lat: detourBridge.lat,
+    });
+    if (signal?.aborted) {
+      throw new DOMException('Запит скасовано', 'AbortError');
+    }
+    const detourRoutes = detourRawRoutes.map((route, routeIndex) =>
+      evaluateRoute(
+        route,
+        index,
+        `route-via-${routeIndex}`,
+        cameras,
+        events,
+        pois,
+        bridges,
+      ),
+    );
+    return [...baseRoutes, ...detourRoutes];
+  } catch (error: unknown) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw error;
+    }
+    console.warn('Не вдалося побудувати об’їзд через відкритий міст', error);
+    return baseRoutes;
+  }
 }
 
 /**
@@ -918,7 +944,7 @@ export function recalculateRouteMetrics(
           type: 'LineString',
           coordinates: route.geometry.coordinates as LngLatTuple[],
         },
-        duration: route.duration,
+        duration: route.baseDuration ?? route.duration,
         distance: route.distance,
       },
       index,

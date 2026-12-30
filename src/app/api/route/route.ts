@@ -16,6 +16,20 @@ export async function GET(request: Request): Promise<Response> {
   const lon2 = parseCoordinate(searchParams.get('lon2'));
   const lat2 = parseCoordinate(searchParams.get('lat2'));
 
+  const viaLonParam = searchParams.get('viaLon');
+  const viaLatParam = searchParams.get('viaLat');
+  const hasViaLon = viaLonParam !== null && viaLonParam.trim() !== '';
+  const hasViaLat = viaLatParam !== null && viaLatParam.trim() !== '';
+  const viaLon = hasViaLon ? parseCoordinate(viaLonParam) : null;
+  const viaLat = hasViaLat ? parseCoordinate(viaLatParam) : null;
+  const hasInvalidVia =
+    hasViaLon !== hasViaLat ||
+    (hasViaLon &&
+      (viaLon === null ||
+        viaLat === null ||
+        Math.abs(viaLon) > 180 ||
+        Math.abs(viaLat) > 90));
+
   if (
     lon1 === null ||
     lat1 === null ||
@@ -24,7 +38,8 @@ export async function GET(request: Request): Promise<Response> {
     Math.abs(lon1) > 180 ||
     Math.abs(lon2) > 180 ||
     Math.abs(lat1) > 90 ||
-    Math.abs(lat2) > 90
+    Math.abs(lat2) > 90 ||
+    hasInvalidVia
   ) {
     return Response.json(
       { code: 'InvalidQuery', message: 'Некоректні координати маршруту' },
@@ -32,7 +47,9 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  const coordinates = `${lon1},${lat1};${lon2},${lat2}`;
+  const viaCoordinates =
+    hasViaLon && viaLon !== null && viaLat !== null ? `${viaLon},${viaLat};` : '';
+  const coordinates = `${lon1},${lat1};${viaCoordinates}${lon2},${lat2}`;
   const params = new URLSearchParams({
     overview: 'full',
     geometries: 'geojson',

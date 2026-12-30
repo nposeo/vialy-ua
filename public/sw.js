@@ -13,7 +13,7 @@
  * застосунок має сам показати українське повідомлення про помилку, коли мережі немає.
  */
 
-const VERSION = 'v8';
+const VERSION = 'v9';
 const STATIC_CACHE = `vialy-static-${VERSION}`;
 const TILES_CACHE = 'map-tiles-cache';
 

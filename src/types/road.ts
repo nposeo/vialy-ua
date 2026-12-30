@@ -167,7 +167,12 @@ export interface RouteClosedBridge {
 export interface RouteAlternative {
   id: string;
   geometry: LineString;
-  /** Реальний час у дорозі за OSRM, секунди. */
+  /** Час OSRM у дорозі без штрафу за перекриті мости, секунди. */
+  baseDuration: number;
+  /**
+   * Час показу та вибору маршруту, секунди: OSRM + 10 годин штрафу,
+   * якщо маршрут проходить через перекритий міст.
+   */
   duration: number;
   /** Довжина маршруту за OSRM, метри. */
   distance: number;
@@ -177,7 +182,7 @@ export interface RouteAlternative {
   events: RoadEvent[];
   /** АЗС і шиномонтажі в радіусі 250 м від лінії маршруту (етап 12). */
   pois: RoutePoi[];
-  /** Перекриті мости в радіусі 100 м від лінії маршруту (етап 17). */
+  /** Перекриті мости в радіусі 120 м від лінії маршруту (етап 17). */
   closedBridges: RouteClosedBridge[];
   metrics: RouteMetrics;
 }
