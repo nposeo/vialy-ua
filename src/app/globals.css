@@ -396,20 +396,19 @@ main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
   background-color: rgba(100, 116, 139, 0.7);
 }
 
-/* Кнопка «⚠️ + Подія»: праворуч над контролами масштабу й легендою. */
-.vialy-add-event-button {
+/* Контейнер плаваючих кнопок праворуч унизу: над контролами масштабу й
+   з відступом від легенди ліворуч. Кнопки всередині — у потоці стека. */
+.vialy-floating-actions {
   bottom: calc(7.25rem + env(safe-area-inset-bottom, 0px));
-  right: 0.875rem;
 }
 
 @media (min-width: 768px) {
-  .vialy-add-event-button {
-    right: 1.25rem;
+  .vialy-floating-actions {
     bottom: 7.25rem;
   }
 }
 
-main[data-install-banner="true"] .vialy-add-event-button {
+main[data-install-banner="true"] .vialy-floating-actions {
   bottom: calc(7.25rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
 }
 
@@ -503,7 +502,8 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   }
 }
 
-/* Маркер мосту (етап 17): 🌉 і кольорова крапка стану.
+/* Маркер мосту (етап 17): білий круглий бейдж із SVG-іконкою мосту та
+   кольоровою обводкою стану (зелений / жовтий / червоний).
    ВАЖЛИВО: не задавати position тут — MapLibre ставить маркерам position: absolute
    і рухає їх через transform; position: relative ламає прив'язку до координат. */
 .vialy-bridge-marker {
@@ -513,11 +513,12 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   width: 40px;
   height: 40px;
   padding: 0;
-  border: 2px solid #ffffff;
+  border: 2.5px solid #22c55e;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #0ea5e9, #0369a1);
+  background: #ffffff;
+  color: #15803d;
   box-shadow:
-    0 0 0 3px rgba(14, 165, 233, 0.28),
+    0 0 0 3px rgba(34, 197, 94, 0.26),
     0 10px 22px -8px rgba(15, 23, 42, 0.65);
   cursor: pointer;
   transition:
@@ -531,52 +532,31 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   transform: scale(1.12);
   outline: none;
   box-shadow:
-    0 0 0 5px rgba(14, 165, 233, 0.35),
+    0 0 0 5px rgba(34, 197, 94, 0.34),
     0 12px 26px -8px rgba(15, 23, 42, 0.7);
 }
 
 .vialy-bridge-marker--restricted {
-  background: linear-gradient(135deg, #f59e0b, #b45309);
+  border-color: #f59e0b;
+  color: #b45309;
   box-shadow:
     0 0 0 3px rgba(245, 158, 11, 0.3),
     0 10px 22px -8px rgba(15, 23, 42, 0.65);
 }
 
 .vialy-bridge-marker--closed {
-  background: linear-gradient(135deg, #ef4444, #991b1b);
+  border-color: #ef4444;
+  color: #dc2626;
   box-shadow:
     0 0 0 4px rgba(239, 68, 68, 0.34),
     0 10px 22px -8px rgba(15, 23, 42, 0.65);
   animation: vialy-bridge-alert 1.8s ease-in-out infinite;
 }
 
-.vialy-bridge-marker__emoji {
-  font-size: 19px;
-  line-height: 1;
+.vialy-bridge-marker__icon {
+  width: 21px;
+  height: 21px;
   pointer-events: none;
-}
-
-.vialy-bridge-marker__dot {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 13px;
-  height: 13px;
-  border: 2px solid #ffffff;
-  border-radius: 9999px;
-  pointer-events: none;
-}
-
-.vialy-bridge-marker__dot--open {
-  background-color: #22c55e;
-}
-
-.vialy-bridge-marker__dot--restricted {
-  background-color: #f59e0b;
-}
-
-.vialy-bridge-marker__dot--closed {
-  background-color: #dc2626;
 }
 
 @keyframes vialy-bridge-alert {

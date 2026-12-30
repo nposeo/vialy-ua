@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  CAMERA_FAR_ALERT_DISTANCE_METERS,
+  CAMERA_NEAR_ALERT_DISTANCE_METERS,
+  CAMERA_NEAR_VOICE_MESSAGE,
   NAV_ALERT_DISTANCE_METERS,
   NAV_COURSE_PITCH,
   NAV_COURSE_ZOOM,
@@ -10,9 +13,11 @@ import {
   ROUTE_PASSED_OPACITY,
   acquireScreenWakeLock,
   buildCameraAlertMessage,
+  buildCameraVoiceMessage,
   buildEventAlertMessage,
   buildRoadQualityIndex,
   buildRouteQualitySegments,
+  collectCameraStageAlerts,
   collectPendingNavigationAlerts,
   collectRouteHazards,
   computeRouteProgress,
@@ -22,9 +27,11 @@ import {
   getRouteQualityTier,
   interpolateHeading,
   normalizeHeading,
+  playCameraNearBeeps,
   playNavigationBeep,
   resolveDriverHeading,
   shortestHeadingDelta,
+  speakNavigationMessage,
   splitRouteSegmentsAtProgress,
 } from '../src/services/navigationService.ts';
 
@@ -192,6 +199,57 @@ test('navigationService: formatNavRemaining форматує відстань і
 test('navigationService: браузерні хелпери безпечні в Node (без navigator/audio)', async () => {
   assert.equal(await acquireScreenWakeLock(), null);
   assert.doesNotThrow(() => playNavigationBeep('event'));
+  assert.doesNotThrow(() => playCameraNearBeeps());
+  assert.doesNotThrow(() => speakNavigationMessage('Увага, попереду камера'));
+});
+
+test('navigationService: дворівневі попередження про камери за 500 м і 100 м', () => {
+  assert.equal(CAMERA_FAR_ALERT_DISTANCE_METERS, 500);
+  assert.equal(CAMERA_NEAR_ALERT_DISTANCE_METERS, 100);
+  assert.equal(CAMERA_NEAR_VOICE_MESSAGE, 'Камера, 100 метрів');
+  assert.equal(
+    buildCameraVoiceMessage(50),
+    'Увага, попереду камера, ліміт швидкості 50 кілометрів',
+  );
+  assert.equal(buildCameraVoiceMessage(null), 'Увага, попереду камера');
+
+  const hazards = [
+    { key: 'camera:cam-1', kind: 'camera', id: 'cam-1', km: 1, speedLimit: 50 },
+    { key: 'event:7', kind: 'event', id: '7', km: 1.1, eventType: 'pothole' },
+  ];
+  const alerted = new Set();
+
+  assert.equal(collectCameraStageAlerts(hazards, 0.4, alerted).length, 0, 'понад 500 м — тиша');
+
+  const far = collectCameraStageAlerts(hazards, 0.55, alerted);
+  assert.equal(far.length, 1);
+  assert.equal(far[0].stage, 'far');
+  assert.equal(far[0].alertKey, 'camera:cam-1:far');
+  assert.equal(far[0].voiceText, 'Увага, попереду камера, ліміт швидкості 50 кілометрів');
+  assert.equal(far[0].message, '📸 Через 450 м камера (обмеження 50 км/год)');
+
+  alerted.add(far[0].alertKey);
+  assert.equal(collectCameraStageAlerts(hazards, 0.6, alerted).length, 0, '500 м — лише 1 раз');
+
+  const near = collectCameraStageAlerts(hazards, 0.93, alerted);
+  assert.equal(near.length, 1);
+  assert.equal(near[0].stage, 'near');
+  assert.equal(near[0].alertKey, 'camera:cam-1:near');
+  assert.equal(near[0].voiceText, 'Камера, 100 метрів');
+  assert.equal(near[0].message, '📸 Через 70 м камера (обмеження 50 км/год)');
+
+  alerted.add(near[0].alertKey);
+  assert.equal(collectCameraStageAlerts(hazards, 0.98, alerted).length, 0, '100 м — лише 1 раз');
+  assert.equal(
+    collectCameraStageAlerts(hazards, 1.2, alerted).length,
+    0,
+    'позаду камери попереджень немає',
+  );
+
+  // Якщо GPS одразу показав < 100 м, озвучуємо лише ближній етап.
+  const jumped = collectCameraStageAlerts(hazards, 0.95, new Set());
+  assert.equal(jumped.length, 1);
+  assert.equal(jumped[0].stage, 'near');
 });
 
 // Етап 14: маршрут ~21,4 км на схід (30.0 → 30.3) з трьома оціненими трасами.

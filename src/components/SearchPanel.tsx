@@ -32,6 +32,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import BridgeIcon from '@/components/BridgeIcon';
 import FuelCalculator from '@/components/FuelCalculator';
 import {
   POI_TYPE_META,
@@ -81,7 +82,7 @@ interface SearchPanelProps {
   routingError: string | null;
   /** Відкриває модальне вікно «Топ водіїв тижня» (кнопка з кубком у шапці на мобільних). */
   onOpenLeaderboard?: () => void;
-  /** Відкриває модальне вікно «🌉 Мости» зі списком мостів Києва та Дніпра. */
+  /** Відкриває модальне вікно «Мости» зі списком мостів Києва та Дніпра. */
   onOpenBridges?: () => void;
   /** Кількість перекритих мостів для червоного індикатора на кнопці. */
   closedBridgesCount?: number;
@@ -833,14 +834,14 @@ export default function SearchPanel({
                   ? `Моніторинг мостів: ${closedBridgesCount} закрито. Відкрити список мостів`
                   : 'Моніторинг мостів. Відкрити список мостів'
               }
-              title="🌉 Мости"
-              className={`vialy-bridges-button relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-base leading-none shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+              title="Мости"
+              className={`vialy-bridges-button relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border leading-none shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                 (closedBridgesCount ?? 0) > 0
-                  ? 'border-red-300 bg-red-50 hover:border-red-400 hover:bg-red-100'
-                  : 'border-sky-200 bg-sky-50 hover:border-sky-300 hover:bg-sky-100'
+                  ? 'border-red-300 bg-red-50 text-red-700 hover:border-red-400 hover:bg-red-100'
+                  : 'border-sky-200 bg-sky-50 text-sky-700 hover:border-sky-300 hover:bg-sky-100'
               }`}
             >
-              <span aria-hidden="true">🌉</span>
+              <BridgeIcon className="h-[18px] w-[18px]" />
               {(closedBridgesCount ?? 0) > 0 && (
                 <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold leading-4 text-white">
                   {closedBridgesCount}
@@ -921,7 +922,7 @@ export default function SearchPanel({
                     : 'border-sky-200 bg-sky-50 text-sky-700 hover:border-sky-300 hover:bg-sky-100'
                 }`}
               >
-                <span aria-hidden="true">🌉</span>
+                <BridgeIcon className="h-[18px] w-[18px] shrink-0" />
                 <span className="hidden sm:inline">
                   Мости
                   {(closedBridgesCount ?? 0) > 0 ? ` (${closedBridgesCount})` : ''}

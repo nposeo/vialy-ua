@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import BridgeIcon from '@/components/BridgeIcon';
 import {
   searchRoadSegments,
   sortReportsForModeration,
@@ -592,7 +593,7 @@ export default function AdminDashboard() {
     },
     {
       id: 'bridges',
-      label: `🌉 Мости (${dashboard.bridges.length})`,
+      label: `Мости (${dashboard.bridges.length})`,
       count: dashboard.bridges.length,
       hideCount: true,
     },
@@ -1175,8 +1176,9 @@ export default function AdminDashboard() {
         >
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
             <div className="min-w-0">
-              <h2 className="text-base font-extrabold text-white">
-                🌉 Мости ({dashboard.bridges.length})
+              <h2 className="flex items-center gap-1.5 text-base font-extrabold text-white">
+                <BridgeIcon className="h-4 w-4 shrink-0 text-sky-400" />
+                <span>Мости ({dashboard.bridges.length})</span>
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-400">
                 Оберіть статуси всіх 5 індикаторів, за потреби додайте коментар і

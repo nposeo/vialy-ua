@@ -49,7 +49,7 @@ export default function PaintRoadMode({
         onClick={onActivate}
         aria-label="Закрасити ділянку"
         title="Закрасити ділянку"
-        className="vialy-paint-button pointer-events-auto absolute right-4 bottom-60 z-[15] inline-flex min-h-12 items-center gap-2 rounded-full border border-emerald-300 bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(5,150,105,0.7)] transition hover:from-emerald-700 hover:to-teal-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/70 active:scale-95 md:right-5"
+        className="vialy-paint-button pointer-events-auto inline-flex min-h-12 items-center gap-2 rounded-full border border-emerald-300 bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(5,150,105,0.7)] transition hover:from-emerald-700 hover:to-teal-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/70 active:scale-95"
       >
         <Paintbrush className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span>Закрасити ділянку</span>
@@ -68,7 +68,7 @@ export default function PaintRoadMode({
     <section
       role="dialog"
       aria-label="Закрасити ділянку"
-      className="vialy-paint-panel pointer-events-auto absolute bottom-3 left-3 right-3 z-40 mx-auto max-h-[calc(100dvh-1.5rem)] max-w-2xl overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/95 p-3 shadow-[0_22px_55px_-18px_rgba(15,23,42,0.55)] backdrop-blur-md md:bottom-6 md:p-4"
+      className="vialy-paint-panel pointer-events-auto fixed bottom-3 left-3 right-3 z-40 mx-auto max-h-[calc(100dvh-1.5rem)] max-w-2xl overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/95 p-3 shadow-[0_22px_55px_-18px_rgba(15,23,42,0.55)] backdrop-blur-md md:bottom-6 md:p-4"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">

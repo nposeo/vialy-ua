@@ -179,7 +179,7 @@ export default function DriveModeModal({
           type="button"
           onClick={handleOpen}
           aria-label="Відкрити режим поїздки з детектором ям"
-          className="vialy-drive-button pointer-events-auto absolute bottom-44 right-4 z-[15] inline-flex min-h-12 items-center gap-1.5 rounded-full border border-sky-300 bg-linear-to-r from-sky-600 to-indigo-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(37,99,235,0.7)] transition hover:from-sky-700 hover:to-indigo-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/70 active:scale-95 md:bottom-44 md:right-5"
+          className="vialy-drive-button pointer-events-auto inline-flex min-h-12 items-center gap-1.5 rounded-full border border-sky-300 bg-linear-to-r from-sky-600 to-indigo-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(37,99,235,0.7)] transition hover:from-sky-700 hover:to-indigo-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/70 active:scale-95"
         >
           <span aria-hidden="true" className="text-base leading-none">
             📡

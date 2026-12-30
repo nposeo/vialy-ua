@@ -5,6 +5,9 @@ import {
   LOCAL_ROADS_DEBOUNCE_MS,
   LOCAL_ROADS_MIN_ZOOM,
   LOCAL_ROADS_PREFETCH_RADIUS,
+  ROADS_FETCH_RETRIES,
+  ROADS_FETCH_RETRY_DELAY_MS,
+  fetchJsonWithRetry,
   localChunkKeysForBounds,
   localChunkUrl,
   normalizeLocalRoadsChunk,
@@ -53,4 +56,43 @@ test('roadsLoader: normalizeLocalRoadsChunk відкидає некоректн�
   assert.equal(normalizeLocalRoadsChunk(null), null);
   assert.equal(normalizeLocalRoadsChunk({ type: 'FeatureCollection' }), null);
   assert.equal(normalizeLocalRoadsChunk({ type: 'Feature', features: [] }), null);
+});
+
+test('roadsLoader: fetchJsonWithRetry робить 3 повторні спроби з паузою 1.5 с', async () => {
+  assert.equal(ROADS_FETCH_RETRIES, 3);
+  assert.equal(ROADS_FETCH_RETRY_DELAY_MS, 1500);
+
+  const sleeps = [];
+  let calls = 0;
+  const data = await fetchJsonWithRetry('/roads.geojson', {
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls < 3) throw new Error('network down');
+      return { ok: true, status: 200, json: async () => ({ type: 'FeatureCollection', features: [] }) };
+    },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  assert.deepEqual(data, { type: 'FeatureCollection', features: [] });
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, [1500, 1500]);
+
+  const failSleeps = [];
+  let failCalls = 0;
+  await assert.rejects(
+    () =>
+      fetchJsonWithRetry('/roads.geojson', {
+        fetchImpl: async () => {
+          failCalls += 1;
+          return { ok: false, status: 503, json: async () => null };
+        },
+        sleep: async (ms) => {
+          failSleeps.push(ms);
+        },
+      }),
+    /503/,
+  );
+  assert.equal(failCalls, 1 + ROADS_FETCH_RETRIES, 'початкова спроба + 3 повторні');
+  assert.deepEqual(failSleeps, [1500, 1500, 1500]);
 });

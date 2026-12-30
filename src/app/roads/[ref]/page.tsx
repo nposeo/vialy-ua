@@ -140,7 +140,7 @@ function ReportCard({ report }: { report: RoadReportItem }) {
       )}
 
       {report.comment ? (
-        <p className="mt-3 flex-1 whitespace-pre-line rounded-xl bg-slate-950/60 px-3 py-2.5 text-sm leading-relaxed text-slate-200">
+        <p className="mt-3 flex-1 whitespace-pre-line break-words rounded-xl bg-slate-950/60 px-3 py-2.5 text-sm leading-relaxed text-slate-200">
           {report.comment}
         </p>
       ) : (
@@ -270,7 +270,7 @@ async function RoadDetailContent({ roadRef }: { roadRef: string }) {
         </ol>
       </nav>
 
-      <section className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-900/70 p-5 shadow-[0_30px_90px_-40px_rgba(2,6,23,1)] sm:p-8">
+      <section className="relative min-w-0 overflow-hidden rounded-3xl border border-slate-800 bg-slate-900/70 p-5 shadow-[0_30px_90px_-40px_rgba(2,6,23,1)] sm:p-8">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-sky-500/15 blur-3xl"
@@ -291,7 +291,7 @@ async function RoadDetailContent({ roadRef }: { roadRef: string }) {
               </span>
             </div>
 
-            <h1 className="mt-4 text-2xl font-extrabold leading-tight tracking-tight text-white sm:text-4xl">
+            <h1 className="mt-4 break-words text-2xl font-extrabold leading-tight tracking-tight text-white sm:text-4xl">
               Стан траси {road.ref} — {road.name}
             </h1>
 
@@ -394,16 +394,16 @@ async function RoadDetailContent({ roadRef }: { roadRef: string }) {
         </div>
       </section>
 
-      <section aria-labelledby="road-segments-title" className="mt-10">
+      <section aria-labelledby="road-segments-title" className="mt-10 min-w-0">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2
               id="road-segments-title"
-              className="text-xl font-extrabold tracking-tight text-white sm:text-2xl"
+              className="break-words text-xl font-extrabold tracking-tight text-white sm:text-2xl"
             >
               Ділянки траси {road.ref}
             </h2>
-            <p className="mt-1 text-sm text-slate-400">
+            <p className="mt-1 break-words text-sm text-slate-400">
               Усього {road.segmentCount}{' '}
               {pluralize(road.segmentCount, ['ділянка', 'ділянки', 'ділянок'])}. Натисніть
               «Оцінити ділянку», щоб відкрити її картку на карті.
@@ -423,7 +423,7 @@ async function RoadDetailContent({ roadRef }: { roadRef: string }) {
                   {index + 1}
                 </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold leading-snug text-slate-100 sm:text-base">
+                  <p className="break-words text-sm font-bold leading-snug text-slate-100 sm:text-base">
                     {segment.name}
                   </p>
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
@@ -450,21 +450,21 @@ async function RoadDetailContent({ roadRef }: { roadRef: string }) {
         </ol>
       </section>
 
-      <section aria-labelledby="road-reports-title" className="mt-10">
+      <section aria-labelledby="road-reports-title" className="mt-10 min-w-0">
         <div className="mb-4">
           <h2
             id="road-reports-title"
-            className="text-xl font-extrabold tracking-tight text-white sm:text-2xl"
+            className="break-words text-xl font-extrabold tracking-tight text-white sm:text-2xl"
           >
             Останні відгуки водіїв про трасу {road.ref}
           </h2>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="mt-1 break-words text-sm text-slate-400">
             Свіжі оцінки стану покриття, ями, колія та коментарі з усіх ділянок траси.
           </p>
         </div>
 
         {road.reports.length > 0 ? (
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid min-w-0 gap-3 md:grid-cols-2">
             {road.reports.map((report) => (
               <ReportCard key={`${report.roadId}-${report.id}`} report={report} />
             ))}
@@ -500,10 +500,10 @@ export default async function RoadDetailPage({ params }: RoadPageProps) {
   if (features.length === 0) notFound();
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-950 px-4 text-slate-100">
       <SeoHeader active="roads" />
 
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-10">
+      <main className="mx-auto w-full max-w-6xl min-w-0 py-6 sm:py-10">
         <Suspense fallback={<DetailSkeleton />}>
           <RoadDetailContent roadRef={normalizedRef} />
         </Suspense>

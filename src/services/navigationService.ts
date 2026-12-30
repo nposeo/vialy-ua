@@ -14,6 +14,12 @@ import type { RoadEventType } from '../types/event';
 export const NAV_SNAP_RADIUS_METERS = 30;
 /** За скільки метрів до камери/небезпеки показувати попередження. */
 export const NAV_ALERT_DISTANCE_METERS = 600;
+/** Далеке голосове попередження про камеру (метри). */
+export const CAMERA_FAR_ALERT_DISTANCE_METERS = 500;
+/** Ближнє звукове попередження про камеру (метри). */
+export const CAMERA_NEAR_ALERT_DISTANCE_METERS = 100;
+/** Коротка фраза на 100 м до камери. */
+export const CAMERA_NEAR_VOICE_MESSAGE = 'Камера, 100 метрів';
 /** Зум у режимі навігатора (дорога йде вгору екрана). */
 export const NAV_COURSE_ZOOM = 15.5;
 /** Нахил карти в режимі навігатора. */
@@ -79,6 +85,18 @@ export interface RouteHazard {
 export interface NavigationAlert extends RouteHazard {
   distanceMeters: number;
   message: string;
+}
+
+/** Етап попередження про камеру: за 500 м — голос, за 100 м — 4 бипи + голос. */
+export type CameraAlertStage = 'far' | 'near';
+
+export interface CameraStageAlert extends RouteHazard {
+  stage: CameraAlertStage;
+  distanceMeters: number;
+  /** Унікальний ключ етапу камери для журналу спрацювань. */
+  alertKey: string;
+  message: string;
+  voiceText: string;
 }
 
 export interface ScreenWakeLockSentinelLike {
@@ -270,6 +288,74 @@ export function buildCameraAlertMessage(
     return `${prefix}камера (обмеження ${Math.round(speedLimit)} км/год)`;
   }
   return `${prefix}камера автофіксації`;
+}
+
+/** Голосовий текст попередження за 500 м до камери. */
+export function buildCameraVoiceMessage(speedLimit: number | null | undefined): string {
+  if (
+    typeof speedLimit === 'number' &&
+    Number.isFinite(speedLimit) &&
+    speedLimit > 0
+  ) {
+    return `Увага, попереду камера, ліміт швидкості ${Math.round(speedLimit)} кілометрів`;
+  }
+  return 'Увага, попереду камера';
+}
+
+export function getCameraAlertKey(id: string, stage: CameraAlertStage): string {
+  return `camera:${id}:${stage}`;
+}
+
+/**
+ * Дворівневі попередження про камери: за 500 м — голосове, за 100 м — короткий
+ * звуковий сигнал і фраза. Кожен етап для конкретної камери спрацьовує один раз
+ * (журнал `alertedKeys` містить ключі `camera:<id>:far` / `camera:<id>:near`).
+ * Якщо GPS одразу показав відстань ≤ 100 м, пропускаємо далекий етап і
+ * озвучуємо лише ближній.
+ */
+export function collectCameraStageAlerts(
+  hazards: readonly RouteHazard[],
+  progressKm: number,
+  alertedKeys: ReadonlySet<string>,
+): CameraStageAlert[] {
+  const pending: CameraStageAlert[] = [];
+
+  for (const hazard of hazards) {
+    if (hazard.kind !== 'camera') continue;
+    const distanceMeters = (hazard.km - progressKm) * 1000;
+    if (!Number.isFinite(distanceMeters) || distanceMeters < 0) continue;
+
+    const farKey = getCameraAlertKey(hazard.id, 'far');
+    const nearKey = getCameraAlertKey(hazard.id, 'near');
+
+    if (distanceMeters <= CAMERA_NEAR_ALERT_DISTANCE_METERS) {
+      if (alertedKeys.has(nearKey)) continue;
+      pending.push({
+        ...hazard,
+        alertKey: nearKey,
+        stage: 'near',
+        distanceMeters,
+        message: buildCameraAlertMessage(hazard.speedLimit, distanceMeters),
+        voiceText: CAMERA_NEAR_VOICE_MESSAGE,
+      });
+    } else if (
+      distanceMeters <= CAMERA_FAR_ALERT_DISTANCE_METERS &&
+      !alertedKeys.has(farKey) &&
+      !alertedKeys.has(nearKey)
+    ) {
+      pending.push({
+        ...hazard,
+        alertKey: farKey,
+        stage: 'far',
+        distanceMeters,
+        message: buildCameraAlertMessage(hazard.speedLimit, distanceMeters),
+        voiceText: buildCameraVoiceMessage(hazard.speedLimit),
+      });
+    }
+  }
+
+  pending.sort((a, b) => a.distanceMeters - b.distanceMeters);
+  return pending;
 }
 
 const NAV_EVENT_ALERT_META: Record<RoadEventType, { emoji: string; suffix: string }> = {
@@ -880,6 +966,69 @@ export function primeNavigationAudio(): void {
     gain.disconnect();
   } catch {
     // Звук необов'язковий.
+  }
+}
+
+/** Голосове повідомлення українською через вбудований `speechSynthesis`. */
+export function speakNavigationMessage(text: string): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  if (typeof SpeechSynthesisUtterance === 'undefined') return;
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  try {
+    const synth = window.speechSynthesis;
+    const utterance = new SpeechSynthesisUtterance(trimmed);
+    utterance.lang = 'uk-UA';
+    const voices = synth.getVoices();
+    const ukVoice =
+      voices.find((voice) => /^uk([-_]|$)/i.test(voice.lang)) ??
+      voices.find((voice) => /^ru([-_]|$)/i.test(voice.lang)) ??
+      null;
+    if (ukVoice) utterance.voice = ukVoice;
+    utterance.rate = 1;
+    utterance.pitch = 1;
+    utterance.volume = 1;
+    // Перериваємо попередню фразу, щоб попередження не накопичувались у черзі.
+    synth.cancel();
+    synth.speak(utterance);
+  } catch {
+    // Озвучка необов'язкова: якщо браузер її блокує, просто ігноруємо.
+  }
+}
+
+/** Розблоковує синтез мови під час жесту користувача (викликати разом із primeNavigationAudio). */
+export function primeNavigationSpeech(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.getVoices();
+  } catch {
+    // Необов'язково.
+  }
+}
+
+/** Чотири короткі швидкі бипи «ту-ту-ту-ту» за 100 м до камери (Web Audio API). */
+export function playCameraNearBeeps(): void {
+  try {
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
+
+    const start = ctx.currentTime;
+    for (let index = 0; index < 4; index += 1) {
+      const at = start + index * 0.16;
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscillator.type = 'square';
+      oscillator.frequency.setValueAtTime(1040, at);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.22, at + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.085);
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+      oscillator.start(at);
+      oscillator.stop(at + 0.1);
+    }
+  } catch {
+    // Звук — необов'язкова частина: якщо браузер блокує аудіо, просто ігноруємо.
   }
 }
 

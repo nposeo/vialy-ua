@@ -26,6 +26,7 @@ import {
   LOCAL_ROADS_MIN_ZOOM,
   LocalRoadsLoader,
   loadLocalRoadIndex,
+  loadRoadsGeoJson,
   localChunkKeysForBounds,
 } from '@/services/roadsLoader';
 import type { RoutePoi } from '@/types/poi';
@@ -37,17 +38,23 @@ import {
   NAV_FOLLOW_DURATION_MS,
   acquireScreenWakeLock,
   buildRouteQualitySegments,
+  collectCameraStageAlerts,
   collectPendingNavigationAlerts,
   collectRouteHazards,
   computeRouteProgress,
   formatNavRemaining,
+  getCameraAlertKey,
   getDriverDisplayPosition,
   interpolateHeading,
   normalizeHeading,
+  playCameraNearBeeps,
   playNavigationBeep,
   primeNavigationAudio,
+  primeNavigationSpeech,
   resolveDriverHeading,
+  speakNavigationMessage,
   splitRouteSegmentsAtProgress,
+  type CameraStageAlert,
   type DriverFix,
   type NavigationAlert,
   type NavigationMode,
@@ -250,8 +257,6 @@ const COLOR_ROAD_FAIR = RATING_COLORS.fair;
 const COLOR_ROAD_POOR = RATING_COLORS.poor;
 
 const EMPTY_DATA: SourceData = { type: 'FeatureCollection', features: [] };
-
-const ROADS_DATA_URL = '/roads.geojson?v=ukraine-full';
 
 /**
  * Колір лінії залежить від властивості rating:
@@ -1315,7 +1320,36 @@ function createEventMarkerElement(event: RoadEvent): HTMLButtonElement {
   return element;
 }
 
-/** Маркер мосту: емодзі 🌉 і кольорова крапка стану (зелений/жовтий/червоний). */
+/** Мінімалістична SVG-іконка підвісного мосту для DOM-маркера MapLibre. */
+function createBridgeMarkerIcon(): SVGSVGElement {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'vialy-bridge-marker__icon');
+
+  const paths = [
+    'M2 17h20',
+    'M6.5 17V7',
+    'M17.5 17V7',
+    'M2 13 6.5 7c3 4 8 4 11 0L22 13',
+    'M9.8 11.2V17',
+    'M14.2 11.2V17',
+  ];
+  for (const d of paths) {
+    const path = document.createElementNS(namespace, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+/** Маркер мосту: кругла біла бейдж-іконка з кольоровою обводкою стану. */
 function createBridgeMarkerElement(bridge: Bridge): HTMLButtonElement {
   const severity = getBridgeSeverity(bridge);
   const severityLabel = getBridgeSeverityLabel(severity);
@@ -1327,18 +1361,7 @@ function createBridgeMarkerElement(bridge: Bridge): HTMLButtonElement {
     'aria-label',
     `Міст ${bridge.name}: ${severityLabel}. Відкрити картку мосту`,
   );
-
-  const emoji = document.createElement('span');
-  emoji.className = 'vialy-bridge-marker__emoji';
-  emoji.setAttribute('aria-hidden', 'true');
-  emoji.textContent = '🌉';
-  element.appendChild(emoji);
-
-  const dot = document.createElement('span');
-  dot.className = `vialy-bridge-marker__dot vialy-bridge-marker__dot--${severity}`;
-  dot.setAttribute('aria-hidden', 'true');
-  element.appendChild(dot);
-
+  element.appendChild(createBridgeMarkerIcon());
   return element;
 }
 
@@ -1775,6 +1798,13 @@ export default function MapCanvas({
 
   useEffect(() => {
     alertedHazardKeysRef.current = new Set();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Необов'язково.
+      }
+    }
   }, [selectedRouteId]);
 
   /** Актуальні пропси для обробників картки, які створюються один раз. */
@@ -1894,16 +1924,41 @@ export default function MapCanvas({
     const progress = computeRouteProgress(activeRoute, fix);
     if (!progress) return;
 
-    const pending = collectPendingNavigationAlerts(
+    // Камери: окремі етапи за 500 м (голос) і за 100 м (4 бипи + голос).
+    const cameraPending = collectCameraStageAlerts(
       hazardsRef.current,
       progress.progressKm,
       alertedHazardKeysRef.current,
     );
-    if (pending.length === 0) return;
+    // Події на дорозі: попередження в межах 600 м, як і раніше.
+    const eventPending = collectPendingNavigationAlerts(
+      hazardsRef.current.filter((hazard) => hazard.kind === 'event'),
+      progress.progressKm,
+      alertedHazardKeysRef.current,
+    );
+    if (cameraPending.length === 0 && eventPending.length === 0) return;
 
-    for (const item of pending) alertedHazardKeysRef.current.add(item.key);
-    const nearest = pending[0];
-    setNavAlert(nearest);
+    const nearest: CameraStageAlert | NavigationAlert =
+      cameraPending.length > 0 &&
+      (eventPending.length === 0 ||
+        cameraPending[0].distanceMeters <= eventPending[0].distanceMeters)
+        ? cameraPending[0]
+        : eventPending[0];
+
+    const isCameraStage = 'stage' in nearest;
+    if (isCameraStage) {
+      const cameraAlert = nearest as CameraStageAlert;
+      alertedHazardKeysRef.current.add(cameraAlert.alertKey);
+      // Ближній етап поглинає далекий, щоб не було двох озвучек поспіль.
+      if (cameraAlert.stage === 'near') {
+        alertedHazardKeysRef.current.add(getCameraAlertKey(cameraAlert.id, 'far'));
+      }
+    } else {
+      alertedHazardKeysRef.current.add(nearest.key);
+    }
+
+    const bannerAlert: NavigationAlert = nearest;
+    setNavAlert(bannerAlert);
     if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
     alertTimerRef.current = window.setTimeout(() => {
       alertTimerRef.current = null;
@@ -1912,9 +1967,28 @@ export default function MapCanvas({
       );
     }, NAV_ALERT_VISIBLE_MS);
 
-    if (soundEnabledRef.current) playNavigationBeep(nearest.kind);
-    if (typeof navigator.vibrate === 'function') {
-      navigator.vibrate(nearest.kind === 'camera' ? 80 : [80, 60, 80]);
+    if (isCameraStage) {
+      const cameraAlert = nearest as CameraStageAlert;
+      if (soundEnabledRef.current) {
+        if (cameraAlert.stage === 'far') {
+          speakNavigationMessage(cameraAlert.voiceText);
+        } else {
+          playCameraNearBeeps();
+          const voiceText = cameraAlert.voiceText;
+          // Даємо 4 бипам відзвучати й одразу озвучуємо коротку фразу.
+          window.setTimeout(() => {
+            if (soundEnabledRef.current) speakNavigationMessage(voiceText);
+          }, 560);
+        }
+      }
+      if (typeof navigator.vibrate === 'function') {
+        navigator.vibrate(cameraAlert.stage === 'far' ? 70 : [60, 50, 60, 50, 60, 50, 60]);
+      }
+    } else {
+      if (soundEnabledRef.current) playNavigationBeep(nearest.kind);
+      if (typeof navigator.vibrate === 'function') {
+        navigator.vibrate(nearest.kind === 'camera' ? 80 : [80, 60, 80]);
+      }
     }
   }, []);
 
@@ -2024,7 +2098,10 @@ export default function MapCanvas({
       return;
     }
 
-    if (soundEnabledRef.current) primeNavigationAudio();
+    if (soundEnabledRef.current) {
+      primeNavigationAudio();
+      primeNavigationSpeech();
+    }
 
     if (!gpsActiveRef.current || watchIdRef.current === null) {
       navModeRef.current = 'follow';
@@ -2365,16 +2442,12 @@ export default function MapCanvas({
     let cancelled = false;
     fetchStartedRef.current = true;
 
-    // Cache-Control для /roads.geojson (next.config.ts) + SW-кеш дають швидкий
-    // повторний старт; ?v=ukraine-full зберігає окремий ключ для старої версії SW.
-    fetch(ROADS_DATA_URL)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return (await response.json()) as unknown;
-      })
+    // IndexedDB-кеш дає миттєвий повторний старт на LTE, а мережевий запит
+    // повторюється до 3 разів із паузою 1.5 с (див. loadRoadsGeoJson).
+    loadRoadsGeoJson()
       .then((data) => {
         if (cancelled) return;
-        latestRef.current.onRoadsLoaded(data as RoadsData);
+        latestRef.current.onRoadsLoaded(data);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -3097,7 +3170,7 @@ export default function MapCanvas({
     syncBridgeMarkers();
   }, [bridges, syncBridgeMarkers]);
 
-  // Переліт до вибраного мосту з модалки «🌉 Мости».
+  // Переліт до вибраного мосту з модалки «Мости».
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !focusedBridge) return;
@@ -3340,7 +3413,10 @@ export default function MapCanvas({
             const next = !soundEnabledRef.current;
             soundEnabledRef.current = next;
             setSoundEnabled(next);
-            if (next) primeNavigationAudio();
+            if (next) {
+              primeNavigationAudio();
+              primeNavigationSpeech();
+            }
           }}
           aria-label={
             soundEnabled

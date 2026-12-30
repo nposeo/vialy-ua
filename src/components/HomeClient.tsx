@@ -1300,36 +1300,38 @@ export default function HomeClient() {
         />
       )}
 
-      {!paintActive && (
-        <>
+      {/* Плаваючі кнопки праворуч унизу: єдиний вертикальний стек без накладання. */}
+      <div className="vialy-floating-actions absolute bottom-28 right-3 z-[15] flex flex-col-reverse items-end gap-2.5 md:right-5">
+        {!paintActive && (
           <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
+        )}
+        {!paintActive && (
           <DriveModeModal
             roads={roads?.features ?? []}
             mapCenter={mapCenter}
             deviceId={deviceId}
             onPublished={handleDriveSessionPublished}
           />
-        </>
-      )}
-
-      <PaintRoadMode
-        active={paintActive}
-        onActivate={handlePaintActivate}
-        onCancel={handlePaintCancel}
-        selectionMode={paintSelectionMode}
-        onSelectionModeChange={handlePaintSelectionModeChange}
-        statusId={paintStatusId}
-        onStatusChange={setPaintStatusId}
-        selectedCount={paintSelectedIds.length}
-        routePointCount={paintRoutePoint ? 1 : 0}
-        isRouting={paintIsRouting}
-        isSaving={paintIsSaving}
-        error={paintError}
-        onClear={resetPaintSelection}
-        onSave={() => {
-          void handlePaintSave();
-        }}
-      />
+        )}
+        <PaintRoadMode
+          active={paintActive}
+          onActivate={handlePaintActivate}
+          onCancel={handlePaintCancel}
+          selectionMode={paintSelectionMode}
+          onSelectionModeChange={handlePaintSelectionModeChange}
+          statusId={paintStatusId}
+          onStatusChange={setPaintStatusId}
+          selectedCount={paintSelectedIds.length}
+          routePointCount={paintRoutePoint ? 1 : 0}
+          isRouting={paintIsRouting}
+          isSaving={paintIsSaving}
+          error={paintError}
+          onClear={resetPaintSelection}
+          onSave={() => {
+            void handlePaintSave();
+          }}
+        />
+      </div>
 
       {paintNotice && (
         <div

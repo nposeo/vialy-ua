@@ -13,6 +13,17 @@ export const LOCAL_ROADS_DEBOUNCE_MS = 300;
 export const LOCAL_ROADS_CHUNK_BASE = '/local_roads/chunk_';
 export const LOCAL_ROADS_INDEX_URL = '/local_roads_index.json';
 
+/** Основні дороги України (усі траси + оцінки). */
+export const ROADS_GEOJSON_URL = '/roads.geojson?v=ukraine-full';
+/** Кількість повторних спроб завантажити великий файл доріг на слабкому LTE. */
+export const ROADS_FETCH_RETRIES = 3;
+/** Пауза між повторними спробами, мс. */
+export const ROADS_FETCH_RETRY_DELAY_MS = 1500;
+
+const ROADS_DB_NAME = 'vialy-ua-roads';
+const ROADS_DB_STORE = 'geo-json';
+const ROADS_DB_VERSION = 1;
+
 /** Запобіжник від надмірної кількості чанків на дуже широкому екрані. */
 const MAX_LOCAL_ROADS_CHUNKS = 121;
 
@@ -69,6 +80,144 @@ export function normalizeLocalRoadsChunk(data: unknown): RoadsData | null {
     return null;
   }
   return data as RoadsData;
+}
+
+export interface FetchJsonRetryOptions {
+  retries?: number;
+  delayMs?: number;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
+ * Завантажує JSON із повторними спробами: за замовчуванням 3 повторні спроби
+ * (разом із першою — 4 запити) з паузою 1.5 с після кожної невдачі.
+ */
+export async function fetchJsonWithRetry(
+  url: string,
+  options: FetchJsonRetryOptions = {},
+): Promise<unknown> {
+  const retries = Math.max(0, Math.floor(options.retries ?? ROADS_FETCH_RETRIES));
+  const delayMs = Math.max(0, options.delayMs ?? ROADS_FETCH_RETRY_DELAY_MS);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleep ?? defaultSleep;
+
+  let lastError: unknown = new Error('Невідома помилка завантаження');
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const response = await fetchImpl(url);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return await response.json();
+    } catch (error: unknown) {
+      lastError = error;
+      if (attempt < retries) {
+        await sleep(delayMs);
+      }
+    }
+  }
+  throw lastError;
+}
+
+function openRoadsDatabase(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(ROADS_DB_NAME, ROADS_DB_VERSION);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(ROADS_DB_STORE)) {
+          database.createObjectStore(ROADS_DB_STORE);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/** Читає закешовані /roads.geojson з IndexedDB (миттєвий старт на слабкому LTE). */
+export async function readRoadsFromIndexedDb(url: string): Promise<RoadsData | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  const database = await openRoadsDatabase();
+  if (!database) return null;
+  try {
+    return await new Promise<RoadsData | null>((resolve) => {
+      const transaction = database.transaction(ROADS_DB_STORE, 'readonly');
+      const request = transaction.objectStore(ROADS_DB_STORE).get(url);
+      request.onsuccess = () => resolve(normalizeLocalRoadsChunk(request.result));
+      request.onerror = () => resolve(null);
+      transaction.oncomplete = () => database.close();
+      transaction.onerror = () => {
+        database.close();
+        resolve(null);
+      };
+      transaction.onabort = () => {
+        database.close();
+        resolve(null);
+      };
+    });
+  } catch {
+    database.close();
+    return null;
+  }
+}
+
+/** Зберігає /roads.geojson в IndexedDB; помилки кешу не впливають на роботу карти. */
+export async function writeRoadsToIndexedDb(url: string, data: RoadsData): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const database = await openRoadsDatabase();
+  if (!database) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const transaction = database.transaction(ROADS_DB_STORE, 'readwrite');
+      transaction.objectStore(ROADS_DB_STORE).put(data, url);
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
+      transaction.onerror = () => {
+        database.close();
+        resolve();
+      };
+      transaction.onabort = () => {
+        database.close();
+        resolve();
+      };
+    });
+  } catch {
+    database.close();
+  }
+}
+
+/**
+ * Завантажує /roads.geojson з IndexedDB-кешу, а якщо його немає — по мережі
+ * з 3 повторними спробами й одразу зберігає результат для наступних відкриттів.
+ */
+export async function loadRoadsGeoJson(
+  url: string = ROADS_GEOJSON_URL,
+): Promise<RoadsData> {
+  const cached = await readRoadsFromIndexedDb(url);
+  if (cached) return cached;
+
+  const data = await fetchJsonWithRetry(url);
+  const normalized = normalizeLocalRoadsChunk(data);
+  if (!normalized) {
+    throw new Error('Некоректний формат /roads.geojson');
+  }
+  // Зберігаємо у фоні, не затримуючи показ карти.
+  void writeRoadsToIndexedDb(url, normalized);
+  return normalized;
 }
 
 /**
