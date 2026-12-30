@@ -18,7 +18,7 @@ async function fetchAlertsSnapshot(): Promise<AlertsSnapshot> {
   const response = await fetch(ALERTS_UPSTREAM_URL, {
     headers: { Accept: 'application/json', 'User-Agent': 'VialyUA/1.0' },
     signal: AbortSignal.timeout(10_000),
-    cache: 'no-store',
+    next: { revalidate: ALERTS_CACHE_TTL_SECONDS },
   });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);

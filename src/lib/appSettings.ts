@@ -33,7 +33,7 @@ export interface AppSettingFieldMeta {
 export const APP_SETTING_FIELDS: readonly AppSettingFieldMeta[] = [
   {
     key: 'feedback_tg_username',
-    label: 'Telegram для фідбеку',
+    label: 'Telegram-юзернейм для фідбеку (без @)',
     description:
       'Нікнейм або посилання t.me. Кнопка «?» на карті відкриє чат із цим акаунтом.',
     placeholder: 'MaksonXDefi',
@@ -49,21 +49,21 @@ export const APP_SETTING_FIELDS: readonly AppSettingFieldMeta[] = [
   },
   {
     key: 'support_us_bank_url',
-    label: 'Банка Monobank — підтримка проєкту',
+    label: 'Посилання на банку Monobank (підтримка проєкту)',
     description: 'Пряме посилання на банку Monobank для підтримки Vialy UA.',
     placeholder: 'https://send.monobank.ua/jar/...',
     inputMode: 'url',
   },
   {
     key: 'support_us_card',
-    label: 'Номер картки для підтримки',
+    label: 'Номер картки для підтримки проєкту',
     description: 'Номер картки, який водій зможе скопіювати в один клік.',
     placeholder: '0000 0000 0000 0000',
     inputMode: 'text',
   },
   {
     key: 'support_military_bank_url',
-    label: 'Банка Monobank — підтримка ЗСУ',
+    label: 'Посилання на банку Monobank для ЗСУ (Support Military)',
     description: 'Посилання на актуальний збір для фронту (відкриється в новій вкладці).',
     placeholder: 'https://send.monobank.ua/jar/...',
     inputMode: 'url',

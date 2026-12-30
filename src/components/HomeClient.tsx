@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureCollection, Geometry, LineString } from 'geojson';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle, Coins, HelpCircle, Loader2, Zap } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
+import AlertsLayer from '@/components/AlertsLayer';
 import BridgeDrawer from '@/components/BridgeDrawer';
 import BridgesModal from '@/components/BridgesModal';
 import DriveModeModal from '@/components/DriveModeModal';
@@ -13,7 +14,7 @@ import LeaderboardModal from '@/components/LeaderboardModal';
 import MapCanvas from '@/components/MapCanvas';
 import MapLegend from '@/components/MapLegend';
 import PaintRoadMode from '@/components/PaintRoadMode';
-import PowerOutagesModal from '@/components/PowerOutagesModal';
+import PowerOutageModal from '@/components/PowerOutageModal';
 import SupportModal from '@/components/SupportModal';
 import {
   DEFAULT_APP_SETTINGS,
@@ -561,57 +562,6 @@ export default function HomeClient() {
       active = false;
     };
   }, []);
-
-  // Шар повітряних тривог: GeoJSON областей завантажуємо один раз при увімкненні,
-  // а стани тривог оновлюємо кожні 30 секунд (сервер теж кешує на 30 с).
-  useEffect(() => {
-    if (!showAlerts) return;
-    let active = true;
-    let regionsLoaded = false;
-
-    const loadRegions = () => {
-      if (regionsLoaded) return;
-      regionsLoaded = true;
-      fetch('/ua_oblasts.geojson')
-        .then((response) => (response.ok ? response.json() : null))
-        .then((payload: unknown) => {
-          if (!active || !payload || typeof payload !== 'object') return;
-          const candidate = payload as { type?: unknown; features?: unknown };
-          if (candidate.type === 'FeatureCollection' && Array.isArray(candidate.features)) {
-            setAlertsRegions(
-              payload as FeatureCollection<Geometry, { name?: string }>,
-            );
-          }
-        })
-        .catch(() => {
-          regionsLoaded = false;
-        });
-    };
-
-    const refreshAlerts = () => {
-      fetch('/api/alerts', { cache: 'no-store' })
-        .then((response) => (response.ok ? response.json() : null))
-        .then((payload: unknown) => {
-          if (!active || !payload || typeof payload !== 'object') return;
-          const regions = (payload as { activeRegions?: unknown }).activeRegions;
-          if (Array.isArray(regions)) {
-            setActiveAlertRegions(regions.filter((item): item is string => typeof item === 'string'));
-          }
-        })
-        .catch(() => {
-          // Тривоги — додатковий шар: без мережі карта працює як звичайно.
-        });
-    };
-
-    loadRegions();
-    refreshAlerts();
-    const timer = window.setInterval(refreshAlerts, 30_000);
-
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [showAlerts]);
 
   // Прибираємо прострочені події зі стану, навіть якщо мережа недоступна.
   useEffect(() => {
@@ -1288,6 +1238,12 @@ export default function HomeClient() {
         onBackgroundClick={handleBackgroundClick}
       />
 
+      <AlertsLayer
+        enabled={showAlerts}
+        onRegionsChange={setAlertsRegions}
+        onActiveRegionsChange={setActiveAlertRegions}
+      />
+
       {!paintActive && (
       <SearchPanel
         origin={effectiveOrigin}
@@ -1326,9 +1282,6 @@ export default function HomeClient() {
             onToggleCameras={setShowCameras}
             showAlerts={showAlerts}
             onToggleAlerts={setShowAlerts}
-            onOpenFeedback={() => setFeedbackOpen(true)}
-            onOpenSupport={() => setSupportOpen(true)}
-            onOpenPowerOutages={() => setPowerOutagesOpen(true)}
             ratingsWarning={ratingsError}
             onRetryRatings={supabaseStatus.configured ? handleRetryRatings : undefined}
           />
@@ -1408,10 +1361,48 @@ export default function HomeClient() {
         settings={appSettings}
         onClose={() => setSupportOpen(false)}
       />
-      <PowerOutagesModal
+      <PowerOutageModal
         open={powerOutagesOpen}
         onClose={() => setPowerOutagesOpen(false)}
       />
+
+      {/* Компактні круглі кнопки інструментів: праворуч зверху, під компактною
+          панеллю пошуку на мобільних і в кутку на десктопі. Не перекривають
+          легенду та плаваючі кнопки внизу. */}
+      {!paintActive && (
+        <div
+          className="absolute right-3 top-[72px] z-[15] flex flex-col gap-2 md:right-5 md:top-5"
+          aria-label="Додаткові інструменти карти"
+        >
+          <button
+            type="button"
+            onClick={() => setFeedbackOpen(true)}
+            aria-label="Залишити побажання або пропозицію"
+            title="Залишити побажання або пропозицію"
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-sky-200 bg-white/95 text-sky-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-sky-300 hover:bg-sky-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 active:scale-95"
+          >
+            <HelpCircle className="h-[18px] w-[18px]" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSupportOpen(true)}
+            aria-label="Підтримати проєкт або ЗСУ"
+            title="Підтримати проєкт або ЗСУ"
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-amber-50/95 text-amber-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-95"
+          >
+            <Coins className="h-[18px] w-[18px]" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPowerOutagesOpen(true)}
+            aria-label="Графіки відключення світла"
+            title="⚡ Графіки відключення світла"
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-yellow-200 bg-yellow-50/95 text-yellow-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 active:scale-95"
+          >
+            <Zap className="h-[18px] w-[18px]" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Плаваючі кнопки праворуч унизу: єдиний вертикальний стек без накладання. */}
       <div className="vialy-floating-actions absolute bottom-28 right-3 z-[15] flex flex-col-reverse items-end gap-2.5 md:right-5">

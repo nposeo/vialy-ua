@@ -14,12 +14,6 @@ interface MapLegendProps {
   showAlerts?: boolean;
   /** Перемикач видимості шару тривог. */
   onToggleAlerts?: (show: boolean) => void;
-  /** Відкрити вікно фідбеку в Telegram. */
-  onOpenFeedback?: () => void;
-  /** Відкрити вікно підтримки проєкту. */
-  onOpenSupport?: () => void;
-  /** Відкрити вікно графіків відключення світла. */
-  onOpenPowerOutages?: () => void;
   /** Повідомлення про недоступність оцінок із Supabase (демонстраційний режим). */
   ratingsWarning?: string | null;
   /** Повторна спроба завантажити оцінки з бази. */
@@ -55,9 +49,6 @@ export default function MapLegend({
   onToggleCameras,
   showAlerts = false,
   onToggleAlerts,
-  onOpenFeedback,
-  onOpenSupport,
-  onOpenPowerOutages,
   ratingsWarning = null,
   onRetryRatings,
   className = '',
@@ -156,44 +147,6 @@ export default function MapLegend({
               />
               Активна повітряна тривога
             </div>
-          )}
-        </div>
-      )}
-
-      {(onOpenFeedback || onOpenSupport || onOpenPowerOutages) && (
-        <div className="vialy-legend-tools mt-2.5 grid grid-cols-3 gap-1.5 border-t border-slate-200 pt-2.5">
-          {onOpenFeedback && (
-            <button
-              type="button"
-              onClick={onOpenFeedback}
-              aria-label="Залишити побажання або пропозицію"
-              title="Фідбек: залишити побажання"
-              className="flex h-8 items-center justify-center rounded-lg border border-sky-200 bg-sky-50 text-sm font-extrabold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-            >
-              ?
-            </button>
-          )}
-          {onOpenSupport && (
-            <button
-              type="button"
-              onClick={onOpenSupport}
-              aria-label="Підтримати проєкт або ЗСУ"
-              title="Підтримка проєкту / ЗСУ"
-              className="flex h-8 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-sm font-extrabold text-amber-700 transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-            >
-              $
-            </button>
-          )}
-          {onOpenPowerOutages && (
-            <button
-              type="button"
-              onClick={onOpenPowerOutages}
-              aria-label="Графіки відключення світла"
-              title="⚡ Графіки відключення світла"
-              className="flex h-8 items-center justify-center rounded-lg border border-yellow-200 bg-yellow-50 text-sm font-extrabold text-yellow-700 transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400"
-            >
-              ⚡
-            </button>
           )}
         </div>
       )}

@@ -40,7 +40,7 @@ export default function FeedbackModal({ open, tgUsername, onClose }: FeedbackMod
         role="dialog"
         aria-modal="true"
         aria-labelledby="feedback-modal-title"
-        className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5">
           <div className="min-w-0">

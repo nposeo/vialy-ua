@@ -707,7 +707,7 @@ function addBaseLayers(map: MapLibreMap): void {
       layout: { visibility: 'none' },
       paint: {
         'fill-color': '#ef4444',
-        'fill-opacity': 0.25,
+        'fill-opacity': 0.22,
       },
     },
     {

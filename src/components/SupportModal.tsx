@@ -92,7 +92,7 @@ export default function SupportModal({ open, settings, onClose }: SupportModalPr
         role="dialog"
         aria-modal="true"
         aria-labelledby="support-modal-title"
-        className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5">
           <div className="min-w-0">
@@ -130,7 +130,7 @@ export default function SupportModal({ open, settings, onClose }: SupportModalPr
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-extrabold text-slate-900">
-                Підтримати проєкт (Support Us)
+                Support Us (Підтримати проєкт)
               </span>
               <span className="mt-0.5 block text-xs text-slate-600">
                 Криптогаманець, картка або банка Monobank
@@ -232,7 +232,7 @@ export default function SupportModal({ open, settings, onClose }: SupportModalPr
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-extrabold text-slate-900">
-                  Підтримати ЗСУ / Фронт (Support Military)
+                  Support Military (Підтримати фронт)
                 </span>
                 <span className="mt-0.5 block text-xs text-slate-600">
                   Перейти до актуального збору Monobank
@@ -247,10 +247,10 @@ export default function SupportModal({ open, settings, onClose }: SupportModalPr
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-extrabold text-slate-700">
-                  Підтримати ЗСУ / Фронт (Support Military)
+                  Support Military (Підтримати фронт)
                 </span>
                 <span className="mt-0.5 block text-xs text-slate-500">
-                  Посилання на збір ще не додане адміністратором
+                  Посилання на актуальний збір оновлюється
                 </span>
               </span>
               <Shield className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />

@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { ExternalLink, Lightbulb, X, Zap } from 'lucide-react';
 
-interface PowerOutagesModalProps {
+interface PowerOutageModalProps {
   open: boolean;
   onClose: () => void;
 }
@@ -37,7 +37,7 @@ const POWER_LINKS = [
 ] as const;
 
 /** Довідкове вікно з офіційними графіками відключення світла та порадами для водіїв. */
-export default function PowerOutagesModal({ open, onClose }: PowerOutagesModalProps) {
+export default function PowerOutageModal({ open, onClose }: PowerOutageModalProps) {
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -60,7 +60,7 @@ export default function PowerOutagesModal({ open, onClose }: PowerOutagesModalPr
         role="dialog"
         aria-modal="true"
         aria-labelledby="power-modal-title"
-        className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5">
           <div className="min-w-0">
