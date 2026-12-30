@@ -417,9 +417,9 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   display: none;
 }
 
-/* Маркер живої події: яскрава кругла кнопка з емодзі та пульсацією. */
+/* Маркер живої події: яскрава кругла кнопка з емодзі та пульсацією.
+   position не задаємо — його контролює MapLibre (.maplibregl-marker). */
 .vialy-event-marker {
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -503,9 +503,10 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   }
 }
 
-/* Маркер мосту (етап 17): 🌉 і кольорова крапка стану. */
+/* Маркер мосту (етап 17): 🌉 і кольорова крапка стану.
+   ВАЖЛИВО: не задавати position тут — MapLibre ставить маркерам position: absolute
+   і рухає їх через transform; position: relative ламає прив'язку до координат. */
 .vialy-bridge-marker {
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -520,6 +521,7 @@ main[data-drawer-open="true"] .vialy-add-event-button {
     0 10px 22px -8px rgba(15, 23, 42, 0.65);
   cursor: pointer;
   transition:
+    opacity 0.2s ease,
     transform 0.15s ease,
     box-shadow 0.15s ease;
 }

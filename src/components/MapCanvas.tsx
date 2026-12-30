@@ -1395,6 +1395,20 @@ function createBridgeMarkerElement(bridge: Bridge): HTMLButtonElement {
   return element;
 }
 
+/** Мости показуємо лише при наближенні до міста, щоб значки не зливалися на zoom < 10. */
+const BRIDGE_MARKERS_MIN_ZOOM = 10;
+
+function applyBridgeMarkerVisibility(element: HTMLElement, visible: boolean): void {
+  element.style.opacity = visible ? '1' : '0';
+  element.style.pointerEvents = visible ? '' : 'none';
+  element.tabIndex = visible ? 0 : -1;
+  if (visible) {
+    element.removeAttribute('aria-hidden');
+  } else {
+    element.setAttribute('aria-hidden', 'true');
+  }
+}
+
 function getBridgeMarkerKey(bridge: Bridge): string {
   return [
     bridge.name,
@@ -2281,6 +2295,15 @@ export default function MapCanvas({
     }
   }, [closeCameraPopup, openEventPopup]);
 
+  const updateBridgeMarkerVisibility = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const visible = map.getZoom() >= BRIDGE_MARKERS_MIN_ZOOM;
+    for (const entry of bridgeMarkersRef.current.values()) {
+      applyBridgeMarkerVisibility(entry.marker.getElement(), visible);
+    }
+  }, []);
+
   const syncBridgeMarkers = useCallback(() => {
     const map = mapRef.current;
     const maplibre = maplibreRef.current;
@@ -2289,6 +2312,7 @@ export default function MapCanvas({
     const bridges = latestRef.current.bridges ?? [];
     const markers = bridgeMarkersRef.current;
     const byId = new Map(bridges.map((bridge) => [bridge.id, bridge]));
+    const markersVisible = map.getZoom() >= BRIDGE_MARKERS_MIN_ZOOM;
 
     // Прибираємо маркери мостів, яких більше немає в даних, або чий стан змінився.
     for (const [bridgeId, entry] of Array.from(markers.entries())) {
@@ -2304,6 +2328,7 @@ export default function MapCanvas({
 
       const bridgeId = bridge.id;
       const element = createBridgeMarkerElement(bridge);
+      applyBridgeMarkerVisibility(element, markersVisible);
       element.addEventListener('click', (clickEvent) => {
         clickEvent.preventDefault();
         clickEvent.stopPropagation();
@@ -2312,12 +2337,15 @@ export default function MapCanvas({
         latestRef.current.onBridgeSelect?.(latestBridge);
       });
 
+      // MapLibre очікує [довгота, широта]: Київ/Дніпро мають lng 30.5…/35.0…, lat 50.4…/48.4….
       const marker = new maplibre.Marker({ element, anchor: 'center' })
         .setLngLat([bridge.lng, bridge.lat])
         .addTo(map);
       markers.set(bridge.id, { marker, key: getBridgeMarkerKey(bridge) });
     }
-  }, []);
+
+    updateBridgeMarkerVisibility();
+  }, [updateBridgeMarkerVisibility]);
 
   const syncPaintMarkers = useCallback(() => {
     const map = mapRef.current;
@@ -2496,6 +2524,11 @@ export default function MapCanvas({
       };
       map.on('moveend', notifyMapCenter);
       notifyMapCenter();
+
+      // Маркери мостів ховаємо на загальному плані країни та плавно показуємо при zoom ≥ 10.
+      map.on('zoom', updateBridgeMarkerVisibility);
+      map.on('moveend', updateBridgeMarkerVisibility);
+      updateBridgeMarkerVisibility();
 
       // Користувач сам потягнув карту — вимикаємо автослідкування, маркер авто лишається на місці.
       map.on('dragstart', () => {
@@ -2960,6 +2993,7 @@ export default function MapCanvas({
     syncMarkers,
     syncEventMarkers,
     syncBridgeMarkers,
+    updateBridgeMarkerVisibility,
     syncPaintMarkers,
     closeCameraPopup,
     openPoiPopup,
