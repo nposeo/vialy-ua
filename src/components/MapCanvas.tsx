@@ -11,7 +11,7 @@ import type {
   Popup,
 } from 'maplibre-gl';
 import { circle } from '@turf/turf';
-import type { LineString } from 'geojson';
+import type { FeatureCollection, Geometry, LineString } from 'geojson';
 import { Crosshair, Navigation, Volume2, VolumeX, X } from 'lucide-react';
 import type { CamerasData } from '@/types/camera';
 import {
@@ -91,6 +91,12 @@ interface MapCanvasProps {
   roads: RoadsData | null;
   cameras: CamerasData | null;
   showCameras: boolean;
+  /** Етап 18: шар повітряних тривог. */
+  showAlerts?: boolean;
+  /** GeoJSON областей України (properties.name — назва області). */
+  alertsRegions?: FeatureCollection<Geometry, { name?: string }> | null;
+  /** Назви областей, де зараз активна тривога. */
+  activeAlertRegions?: readonly string[];
   highlightedCameraIds: ReadonlySet<string>;
   routes: RouteAlternative[];
   selectedRouteId: string | null;
@@ -152,6 +158,10 @@ const ROUTE_POIS_SOURCE = 'route-pois';
 const DRIVER_SOURCE = 'driver';
 const PAINT_PREVIEW_SOURCE = 'paint-preview';
 const PAINT_ROUTE_SOURCE = 'paint-route';
+const ALERTS_SOURCE = 'alerts-regions';
+const ALERTS_FILL_LAYER = 'alerts-regions-fill';
+const ALERTS_LINE_LAYER = 'alerts-regions-line';
+const ALERT_LAYERS = [ALERTS_FILL_LAYER, ALERTS_LINE_LAYER] as const;
 
 const ROADS_GLOW_LAYER = 'roads-selected-glow';
 const ROADS_LINE_LAYERS = {
@@ -686,8 +696,32 @@ function addBaseLayers(map: MapLibreMap): void {
   map.addSource(DRIVER_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(PAINT_PREVIEW_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(PAINT_ROUTE_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(ALERTS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
 
   const roadLayers: LayerSpecification[] = [
+    {
+      id: ALERTS_FILL_LAYER,
+      type: 'fill',
+      source: ALERTS_SOURCE,
+      filter: ['==', ['get', 'alert'], true],
+      layout: { visibility: 'none' },
+      paint: {
+        'fill-color': '#ef4444',
+        'fill-opacity': 0.25,
+      },
+    },
+    {
+      id: ALERTS_LINE_LAYER,
+      type: 'line',
+      source: ALERTS_SOURCE,
+      filter: ['==', ['get', 'alert'], true],
+      layout: { visibility: 'none', 'line-join': 'round' },
+      paint: {
+        'line-color': '#dc2626',
+        'line-width': 1.5,
+        'line-opacity': 0.7,
+      },
+    },
     {
       id: ROADS_GLOW_LAYER,
       type: 'line',
@@ -1225,6 +1259,37 @@ function applyCameraVisibility(map: MapLibreMap, visible: boolean): void {
   }
 }
 
+function applyAlertsData(
+  map: MapLibreMap,
+  regions: FeatureCollection<Geometry, { name?: string }> | null | undefined,
+  activeRegions: readonly string[] | undefined,
+): void {
+  const source = getGeoJsonSource(map, ALERTS_SOURCE);
+  if (!source) return;
+  if (!regions || regions.features.length === 0) {
+    void source.setData(EMPTY_DATA);
+    return;
+  }
+  const active = new Set(activeRegions ?? []);
+  const features = regions.features.map((feature) => ({
+    ...feature,
+    properties: {
+      ...feature.properties,
+      name: feature.properties?.name ?? '',
+      alert: active.has(feature.properties?.name ?? ''),
+    },
+  }));
+  void source.setData({ type: 'FeatureCollection', features } as unknown as SourceData);
+}
+
+function applyAlertsVisibility(map: MapLibreMap, visible: boolean): void {
+  for (const layerId of ALERT_LAYERS) {
+    if (map.getLayer(layerId)) {
+      map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
+    }
+  }
+}
+
 interface CameraPopupPayload {
   address: string;
   speedLimit: number | null;
@@ -1634,6 +1699,9 @@ export default function MapCanvas({
   roads,
   cameras,
   showCameras,
+  showAlerts = false,
+  alertsRegions = null,
+  activeAlertRegions = [],
   highlightedCameraIds,
   routes,
   selectedRouteId,
@@ -1791,6 +1859,14 @@ export default function MapCanvas({
   useEffect(() => {
     paintRouteGeometryRef.current = paintRouteGeometry;
   }, [paintRouteGeometry]);
+  const alertsRegionsRef = useRef(alertsRegions);
+  useEffect(() => {
+    alertsRegionsRef.current = alertsRegions;
+  }, [alertsRegions]);
+  const activeAlertRegionsRef = useRef(activeAlertRegions);
+  useEffect(() => {
+    activeAlertRegionsRef.current = activeAlertRegions;
+  }, [activeAlertRegions]);
 
   useEffect(() => {
     hazardsRef.current = routeHazards;
@@ -1812,6 +1888,7 @@ export default function MapCanvas({
     roads,
     cameras,
     showCameras,
+    showAlerts,
     highlightedCameraIds,
     routes,
     selectedRouteId,
@@ -1848,6 +1925,7 @@ export default function MapCanvas({
       roads,
       cameras,
       showCameras,
+      showAlerts,
       highlightedCameraIds,
       routes,
       selectedRouteId,
@@ -2635,6 +2713,8 @@ export default function MapCanvas({
         applyCamerasData(map, current.cameras);
         applyHighlightedCameras(map, current.cameras, current.highlightedCameraIds);
         applyCameraVisibility(map, current.showCameras);
+        applyAlertsData(map, alertsRegionsRef.current, activeAlertRegionsRef.current);
+        applyAlertsVisibility(map, current.showAlerts);
         syncMarkers();
         syncEventMarkers();
         syncBridgeMarkers();
@@ -3155,6 +3235,19 @@ export default function MapCanvas({
     applyCameraVisibility(map, showCameras);
     if (!showCameras) closeCameraPopup();
   }, [showCameras, closeCameraPopup]);
+
+  // Етап 18: шар повітряних тривог (оновлення даних і видимості).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current) return;
+    applyAlertsData(map, alertsRegions, activeAlertRegions);
+  }, [alertsRegions, activeAlertRegions]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current) return;
+    applyAlertsVisibility(map, showAlerts);
+  }, [showAlerts]);
 
   useEffect(() => {
     syncMarkers();

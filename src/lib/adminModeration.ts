@@ -1,5 +1,15 @@
 /** Типи та чисті хелпери адмін-панелі (етап 10). */
 
+import type { AppSettings } from './appSettings';
+
+const ADMIN_SETTING_KEYS = [
+  'feedback_tg_username',
+  'support_crypto_wallet',
+  'support_us_bank_url',
+  'support_us_card',
+  'support_military_bank_url',
+] as const;
+
 export const ADMIN_EVENT_TYPES = ['repair', 'ice', 'police', 'accident', 'pothole'] as const;
 export type AdminEventType = (typeof ADMIN_EVENT_TYPES)[number];
 
@@ -121,6 +131,11 @@ export type ParsedAdminAction =
       indicators: Partial<Record<AdminBridgeIndicator, AdminBridgeStatus>>;
       /** undefined — поле коментаря не передавали; null — очистити коментар. */
       comment: string | null | undefined;
+    }
+  | {
+      ok: true;
+      action: 'update_settings';
+      settings: AppSettings;
     }
   | { ok: false; error: string };
 
@@ -291,9 +306,37 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
     action !== 'delete_report' &&
     action !== 'delete_event' &&
     action !== 'update_road' &&
-    action !== 'update_bridge'
+    action !== 'update_bridge' &&
+    action !== 'update_settings'
   ) {
     return { ok: false, error: 'Невідома дія адмін-панелі.' };
+  }
+
+  if (action === 'update_settings') {
+    const rawSettings = payload.settings;
+    if (!isRecord(rawSettings)) {
+      return { ok: false, error: 'Некоректні налаштування застосунку.' };
+    }
+    const settings = {} as Record<(typeof ADMIN_SETTING_KEYS)[number], string>;
+    for (const key of ADMIN_SETTING_KEYS) {
+      const value = rawSettings[key];
+      if (value === undefined) {
+        settings[key] = '';
+        continue;
+      }
+      if (typeof value !== 'string') {
+        return { ok: false, error: 'Значення налаштувань мають бути текстом.' };
+      }
+      if (value.length > 500) {
+        return { ok: false, error: 'Значення налаштування не може бути довшим за 500 символів.' };
+      }
+      settings[key] = value.trim();
+    }
+    return {
+      ok: true,
+      action,
+      settings: settings as AppSettings,
+    };
   }
 
   if (action === 'delete_report') {

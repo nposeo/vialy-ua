@@ -5,6 +5,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import BridgeIcon from '@/components/BridgeIcon';
 import {
+  APP_SETTING_FIELDS,
+  DEFAULT_APP_SETTINGS,
+  normalizeAppSettings,
+  type AppSettings,
+  type AppSettingKey,
+} from '@/lib/appSettings';
+import {
   searchRoadSegments,
   sortReportsForModeration,
   type AdminEvent,
@@ -28,13 +35,14 @@ import {
 } from '@/types/bridge';
 import { getRatingColor, getRatingLabel } from '@/types/road';
 
-type TabId = 'reports' | 'events' | 'roads' | 'bridges';
+type TabId = 'reports' | 'events' | 'roads' | 'bridges' | 'settings';
 
 interface AdminData {
   reports: AdminReport[];
   events: AdminEvent[];
   roads: AdminRoadSegment[];
   bridges: Bridge[];
+  settings: AppSettings;
 }
 
 interface BridgeDraft {
@@ -64,6 +72,7 @@ interface ActionPayload {
   rating?: number;
   reportsCount?: number;
   bridge?: unknown;
+  settings?: unknown;
 }
 
 const ADMIN_RATING_SYNC_KEY = 'vialy:admin-road-rating';
@@ -132,6 +141,9 @@ export default function AdminDashboard() {
   const [bridgeDrafts, setBridgeDrafts] = useState<Record<string, BridgeDraft>>({});
   const [bridgeCityFilter, setBridgeCityFilter] = useState<'all' | BridgeCity>('all');
   const [syncingBridges, setSyncingBridges] = useState(false);
+  const [settingsDraft, setSettingsDraft] = useState<AppSettings>(() => ({
+    ...DEFAULT_APP_SETTINGS,
+  }));
 
   useEffect(() => {
     let cancelled = false;
@@ -145,6 +157,7 @@ export default function AdminDashboard() {
               events?: unknown;
               roads?: unknown;
               bridges?: unknown;
+              settings?: unknown;
               error?: string;
             }
           | null;
@@ -177,7 +190,9 @@ export default function AdminDashboard() {
         const bridgeRows = Array.isArray(payload.bridges)
           ? (payload.bridges as BridgeRow[])
           : [];
+        const loadedSettings = normalizeAppSettings(payload.settings);
         setBridgeDrafts({});
+        setSettingsDraft(loadedSettings);
         setData({
           reports: sortReportsForModeration(payload.reports as AdminReport[]),
           events: payload.events as AdminEvent[],
@@ -185,6 +200,7 @@ export default function AdminDashboard() {
           bridges: bridgeRows
             .map((row) => mapBridgeRow(row))
             .filter((bridge): bridge is Bridge => bridge !== null),
+          settings: loadedSettings,
         });
       } catch {
         if (cancelled) return;
@@ -484,6 +500,28 @@ export default function AdminDashboard() {
     }
   }
 
+  function handleSettingsDraftChange(key: AppSettingKey, value: string) {
+    setSettingsDraft((previous) => ({ ...previous, [key]: value }));
+    setActionError(null);
+    setActionMessage(null);
+  }
+
+  function handleSaveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void performAction(
+      'settings',
+      { action: 'update_settings', settings: settingsDraft },
+      (payload) => {
+        const saved = normalizeAppSettings(payload.settings ?? settingsDraft);
+        setSettingsDraft(saved);
+        setData((previous) => (previous ? { ...previous, settings: saved } : previous));
+        setActionMessage(
+          'Налаштування збережено. Кнопки фідбеку й підтримки на карті вже використовують нові дані.',
+        );
+      },
+    );
+  }
+
   function handleSelectRoad(road: AdminRoadSegment) {
     setSelectedRoadId(road.id);
     setRatingInput(formatRatingInput(road.rating));
@@ -573,7 +611,13 @@ export default function AdminDashboard() {
     );
   }
 
-  const dashboard = data ?? { reports: [], events: [], roads: [], bridges: [] };
+  const dashboard = data ?? {
+    reports: [],
+    events: [],
+    roads: [],
+    bridges: [],
+    settings: DEFAULT_APP_SETTINGS,
+  };
   const closedBridgesCount = dashboard.bridges.filter(isBridgeClosed).length;
   const tabs: Array<{ id: TabId; label: string; count: number; hideCount?: boolean }> = [
     {
@@ -595,6 +639,12 @@ export default function AdminDashboard() {
       id: 'bridges',
       label: `Мости (${dashboard.bridges.length})`,
       count: dashboard.bridges.length,
+      hideCount: true,
+    },
+    {
+      id: 'settings',
+      label: '⚙️ Налаштування та донати',
+      count: 5,
       hideCount: true,
     },
   ];
@@ -640,7 +690,7 @@ export default function AdminDashboard() {
       <div
         role="tablist"
         aria-label="Розділи адмін-панелі"
-        className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4"
+        className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5"
       >
         {tabs.map((tab) => {
           const selected = activeTab === tab.id;
@@ -1403,6 +1453,97 @@ export default function AdminDashboard() {
               })}
             </ul>
           )}
+        </section>
+      ) : null}
+
+      {activeTab === 'settings' ? (
+        <section
+          id="admin-panel-settings"
+          role="tabpanel"
+          aria-labelledby="admin-tab-settings"
+          className="space-y-4"
+        >
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="text-base font-extrabold text-white">
+              ⚙️ Налаштування та донати
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              Ці поля керують кнопками «?» (фідбек у Telegram) і «$» (підтримка проєкту
+              та ЗСУ) на головній карті. Порожні реквізити приховуються в модальному вікні.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleSaveSettings}
+            className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5"
+            noValidate
+          >
+            {APP_SETTING_FIELDS.map((field) => {
+              const inputId = `admin-setting-${field.key}`;
+              const value = settingsDraft[field.key];
+              const commonClass =
+                'w-full rounded-xl border border-slate-700 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/30 disabled:opacity-60';
+              return (
+                <div key={field.key}>
+                  <label
+                    htmlFor={inputId}
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-300"
+                  >
+                    {field.label}
+                  </label>
+                  {field.multiline ? (
+                    <textarea
+                      id={inputId}
+                      rows={2}
+                      maxLength={500}
+                      value={value}
+                      onChange={(event) =>
+                        handleSettingsDraftChange(field.key, event.target.value)
+                      }
+                      placeholder={field.placeholder}
+                      disabled={busyKey !== null}
+                      className={`${commonClass} resize-y font-mono`}
+                    />
+                  ) : (
+                    <input
+                      id={inputId}
+                      type={field.inputMode === 'url' ? 'url' : 'text'}
+                      inputMode={field.inputMode === 'url' ? 'url' : 'text'}
+                      maxLength={500}
+                      value={value}
+                      onChange={(event) =>
+                        handleSettingsDraftChange(field.key, event.target.value)
+                      }
+                      placeholder={field.placeholder}
+                      disabled={busyKey !== null}
+                      className={`${commonClass} ${
+                        field.inputMode === 'url' || field.key === 'feedback_tg_username'
+                          ? 'font-mono'
+                          : 'tabular-nums'
+                      }`}
+                    />
+                  )}
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                    {field.description}
+                  </p>
+                </div>
+              );
+            })}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                Зберігається в таблиці <span className="font-mono text-slate-300">app_settings</span>{' '}
+                (міграція 20261231_app_settings.sql).
+              </p>
+              <button
+                type="submit"
+                disabled={busyKey !== null}
+                className="inline-flex h-10 shrink-0 items-center justify-center rounded-xl bg-sky-500 px-4 text-sm font-bold text-white transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {busyKey === 'settings' ? 'Збереження…' : 'Зберегти налаштування'}
+              </button>
+            </div>
+          </form>
         </section>
       ) : null}
     </div>

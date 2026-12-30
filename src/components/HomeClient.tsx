@@ -1,17 +1,25 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { LineString } from 'geojson';
+import type { FeatureCollection, Geometry, LineString } from 'geojson';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
 import BridgeDrawer from '@/components/BridgeDrawer';
 import BridgesModal from '@/components/BridgesModal';
 import DriveModeModal from '@/components/DriveModeModal';
+import FeedbackModal from '@/components/FeedbackModal';
 import InstallPwaBanner from '@/components/InstallPwaBanner';
 import LeaderboardModal from '@/components/LeaderboardModal';
 import MapCanvas from '@/components/MapCanvas';
 import MapLegend from '@/components/MapLegend';
 import PaintRoadMode from '@/components/PaintRoadMode';
+import PowerOutagesModal from '@/components/PowerOutagesModal';
+import SupportModal from '@/components/SupportModal';
+import {
+  DEFAULT_APP_SETTINGS,
+  normalizeAppSettings,
+  type AppSettings,
+} from '@/lib/appSettings';
 import RoadDrawer from '@/components/RoadDrawer';
 import SearchPanel from '@/components/SearchPanel';
 import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
@@ -261,6 +269,20 @@ export default function HomeClient() {
 
   const [cameras, setCameras] = useState<CamerasData | null>(null);
   const [showCameras, setShowCameras] = useState(true);
+
+  // Етап 18: налаштування застосунку, модалки фідбеку/підтримки й шар тривог.
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_APP_SETTINGS,
+  }));
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [powerOutagesOpen, setPowerOutagesOpen] = useState(false);
+  const [showAlerts, setShowAlerts] = useState(false);
+  const [alertsRegions, setAlertsRegions] = useState<FeatureCollection<
+    Geometry,
+    { name?: string }
+  > | null>(null);
+  const [activeAlertRegions, setActiveAlertRegions] = useState<string[]>([]);
 
   // Живі події на дорогах (етап 7) і центр карти для публікації без GPS.
   const [roadEvents, setRoadEvents] = useState<RoadEvent[]>([]);
@@ -522,6 +544,74 @@ export default function HomeClient() {
       window.clearInterval(timer);
     };
   }, []);
+
+  // Налаштування застосунку: фідбек у Telegram і реквізити підтримки.
+  useEffect(() => {
+    let active = true;
+    fetch('/api/settings', { cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload: unknown) => {
+        if (!active || !payload || typeof payload !== 'object') return;
+        setAppSettings(normalizeAppSettings((payload as { settings?: unknown }).settings));
+      })
+      .catch(() => {
+        // Мережа недоступна — лишаються дефолтні налаштування.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Шар повітряних тривог: GeoJSON областей завантажуємо один раз при увімкненні,
+  // а стани тривог оновлюємо кожні 30 секунд (сервер теж кешує на 30 с).
+  useEffect(() => {
+    if (!showAlerts) return;
+    let active = true;
+    let regionsLoaded = false;
+
+    const loadRegions = () => {
+      if (regionsLoaded) return;
+      regionsLoaded = true;
+      fetch('/ua_oblasts.geojson')
+        .then((response) => (response.ok ? response.json() : null))
+        .then((payload: unknown) => {
+          if (!active || !payload || typeof payload !== 'object') return;
+          const candidate = payload as { type?: unknown; features?: unknown };
+          if (candidate.type === 'FeatureCollection' && Array.isArray(candidate.features)) {
+            setAlertsRegions(
+              payload as FeatureCollection<Geometry, { name?: string }>,
+            );
+          }
+        })
+        .catch(() => {
+          regionsLoaded = false;
+        });
+    };
+
+    const refreshAlerts = () => {
+      fetch('/api/alerts', { cache: 'no-store' })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((payload: unknown) => {
+          if (!active || !payload || typeof payload !== 'object') return;
+          const regions = (payload as { activeRegions?: unknown }).activeRegions;
+          if (Array.isArray(regions)) {
+            setActiveAlertRegions(regions.filter((item): item is string => typeof item === 'string'));
+          }
+        })
+        .catch(() => {
+          // Тривоги — додатковий шар: без мережі карта працює як звичайно.
+        });
+    };
+
+    loadRegions();
+    refreshAlerts();
+    const timer = window.setInterval(refreshAlerts, 30_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [showAlerts]);
 
   // Прибираємо прострочені події зі стану, навіть якщо мережа недоступна.
   useEffect(() => {
@@ -1158,6 +1248,9 @@ export default function HomeClient() {
         roads={roads}
         cameras={cameras}
         showCameras={showCameras}
+        showAlerts={showAlerts}
+        alertsRegions={alertsRegions}
+        activeAlertRegions={activeAlertRegions}
         highlightedCameraIds={highlightedCameraIds}
         routes={routes}
         selectedRouteId={selectedRouteId}
@@ -1231,6 +1324,11 @@ export default function HomeClient() {
             showRoutes={routes.length > 0}
             showCameras={showCameras}
             onToggleCameras={setShowCameras}
+            showAlerts={showAlerts}
+            onToggleAlerts={setShowAlerts}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+            onOpenSupport={() => setSupportOpen(true)}
+            onOpenPowerOutages={() => setPowerOutagesOpen(true)}
             ratingsWarning={ratingsError}
             onRetryRatings={supabaseStatus.configured ? handleRetryRatings : undefined}
           />
@@ -1299,6 +1397,21 @@ export default function HomeClient() {
           onProfileChange={handleProfileChange}
         />
       )}
+
+      <FeedbackModal
+        open={feedbackOpen}
+        tgUsername={appSettings.feedback_tg_username}
+        onClose={() => setFeedbackOpen(false)}
+      />
+      <SupportModal
+        open={supportOpen}
+        settings={appSettings}
+        onClose={() => setSupportOpen(false)}
+      />
+      <PowerOutagesModal
+        open={powerOutagesOpen}
+        onClose={() => setPowerOutagesOpen(false)}
+      />
 
       {/* Плаваючі кнопки праворуч унизу: єдиний вертикальний стек без накладання. */}
       <div className="vialy-floating-actions absolute bottom-28 right-3 z-[15] flex flex-col-reverse items-end gap-2.5 md:right-5">

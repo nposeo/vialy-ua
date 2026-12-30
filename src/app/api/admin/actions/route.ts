@@ -24,6 +24,13 @@ import {
   type RoadLookup,
   type RoadRatingOverride,
 } from '@/lib/adminModeration';
+import {
+  APP_SETTING_KEYS,
+  DEFAULT_APP_SETTINGS,
+  normalizeAppSettings,
+  parseAppSettingsRows,
+  type AppSettings,
+} from '@/lib/appSettings';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
@@ -83,6 +90,15 @@ function isMissingHiddenColumn(error: { code?: string; message?: string }): bool
   return (error.message ?? '').toLowerCase().includes('is_hidden');
 }
 
+function isMissingSettingsTable(error: { code?: string; message?: string }): boolean {
+  if (error.code === '42P01' || error.code === 'PGRST205') return true;
+  const message = (error.message ?? '').toLowerCase();
+  return (
+    message.includes('app_settings') &&
+    (message.includes('does not exist') || message.includes('relation'))
+  );
+}
+
 /**
  * GET /api/admin/actions — дані для дашборда: останні 50 відгуків,
  * активні події та каталог ділянок із поточними оцінками.
@@ -97,22 +113,33 @@ export async function GET(request: NextRequest) {
     const admin = getSupabaseAdmin();
     const geo = await loadRoadsGeo();
 
-    const [reportsResult, eventsResult, ratingsResult, bridgesResult] = await Promise.all([
-      admin
-        .from('road_reports')
-        .select(
-          'id, road_id, rating, comment, created_at, author_nickname, reports_flag, is_hidden, helpful_votes',
-        )
-        .order('created_at', { ascending: false })
-        .limit(50),
-      admin.from('road_events').select('*').order('created_at', { ascending: false }),
-      admin.from('road_ratings').select('road_id, rating, reports_count'),
-      admin.from('bridges').select('*').order('city').order('name'),
-    ]);
+    const [reportsResult, eventsResult, ratingsResult, bridgesResult, settingsResult] =
+      await Promise.all([
+        admin
+          .from('road_reports')
+          .select(
+            'id, road_id, rating, comment, created_at, author_nickname, reports_flag, is_hidden, helpful_votes',
+          )
+          .order('created_at', { ascending: false })
+          .limit(50),
+        admin.from('road_events').select('*').order('created_at', { ascending: false }),
+        admin.from('road_ratings').select('road_id, rating, reports_count'),
+        admin.from('bridges').select('*').order('city').order('name'),
+        admin.from('app_settings').select('key, value'),
+      ]);
 
     if (reportsResult.error) throw reportsResult.error;
     if (eventsResult.error) throw eventsResult.error;
     if (ratingsResult.error) throw ratingsResult.error;
+
+    let settings: AppSettings = { ...DEFAULT_APP_SETTINGS };
+    if (settingsResult.error) {
+      if (!isMissingSettingsTable(settingsResult.error)) {
+        throw settingsResult.error;
+      }
+    } else {
+      settings = parseAppSettingsRows(settingsResult.data);
+    }
 
     let bridgeRows: BridgeRow[] = [];
     if (bridgesResult.error) {
@@ -164,7 +191,7 @@ export async function GET(request: NextRequest) {
     const roads = buildRoadSegmentCatalog(geo.features, ratingOverrides);
 
     return NextResponse.json(
-      { reports, events, roads, bridges },
+      { reports, events, roads, bridges, settings },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
@@ -280,6 +307,33 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json(
         { ok: true, action: 'delete_event', id: parsed.id },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'update_settings') {
+      const nowIso = new Date().toISOString();
+      const normalizedSettings = normalizeAppSettings(parsed.settings);
+      const rows = APP_SETTING_KEYS.map((key) => ({
+        key,
+        value: normalizedSettings[key],
+        updated_at: nowIso,
+      }));
+      const { error: upsertError } = await admin
+        .from('app_settings')
+        .upsert(rows, { onConflict: 'key' });
+      if (upsertError) {
+        if (isMissingSettingsTable(upsertError)) {
+          return jsonError(
+            'Таблиця налаштувань ще не створена. Застосуйте міграцію 20261231_app_settings.sql.',
+            503,
+          );
+        }
+        throw upsertError;
+      }
+
+      return NextResponse.json(
+        { ok: true, action: 'update_settings', settings: normalizedSettings },
         { headers: NO_STORE_HEADERS },
       );
     }
