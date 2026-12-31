@@ -78,6 +78,12 @@ interface SearchPanelProps {
   onModeChange: (mode: RouteMode) => void;
   routes: RouteAlternative[];
   selectedRoute: RouteAlternative | null;
+  /** Усі інші унікальні варіанти за distance, без найкоротшого (етап 21). */
+  alternativeRoutes: RouteAlternative[];
+  isAlternativeMode: boolean;
+  altIndex: number;
+  shortestRoute: RouteAlternative | null;
+  onAlternativeClick: () => void;
   isRouting: boolean;
   routingError: string | null;
   /** Відкриває модальне вікно «Топ водіїв тижня» (кнопка з кубком у шапці на мобільних). */
@@ -430,6 +436,10 @@ function RouteSummary({
   fuelSettings,
   onFuelSettingsChange,
   onShowPoiOnMap,
+  isAlternativeMode,
+  altIndex,
+  alternativeCount,
+  shortestRoute,
 }: {
   route: RouteAlternative;
   mode: RouteMode;
@@ -440,6 +450,10 @@ function RouteSummary({
   fuelSettings: FuelSettings;
   onFuelSettingsChange: (settings: FuelSettings) => void;
   onShowPoiOnMap: (poi: RoutePoi) => void;
+  isAlternativeMode: boolean;
+  altIndex: number;
+  alternativeCount: number;
+  shortestRoute: RouteAlternative | null;
 }) {
   const [camerasOpen, setCamerasOpen] = useState(false);
   const [poisOpen, setPoisOpen] = useState(false);
@@ -461,6 +475,15 @@ function RouteSummary({
   const matchedRefs = Array.from(new Set(metrics.matchedRoads.map((road) => road.ref)));
   const refsPreview = matchedRefs.slice(0, 4).join(', ');
   const hiddenRefsCount = Math.max(0, matchedRefs.length - 4);
+  const displayAltIndex =
+    alternativeCount > 0 ? Math.min(Math.max(altIndex, 0), alternativeCount - 1) : 0;
+  const diffFromShortestKm = shortestRoute
+    ? Math.max(0, (route.distance - shortestRoute.distance) / 1000)
+    : 0;
+  const diffFromShortestLabel =
+    diffFromShortestKm >= 100
+      ? diffFromShortestKm.toFixed(0)
+      : diffFromShortestKm.toFixed(1).replace('.', ',');
 
   return (
     <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
@@ -468,14 +491,28 @@ function RouteSummary({
         <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">
           Обраний маршрут
         </span>
-        <span
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-            mode === 'fast' ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'
-          }`}
-        >
-          {mode === 'fast' ? '⚡ Швидкий' : '🛣️ Комфорт'}
-        </span>
+        {isAlternativeMode ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+            🅰️ Альтернативний
+          </span>
+        ) : (
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              mode === 'fast' ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'
+            }`}
+          >
+            {mode === 'fast' ? '⚡ Швидкий' : '🛣️ Комфорт'}
+          </span>
+        )}
       </div>
+
+      {isAlternativeMode && (
+        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] font-semibold leading-snug text-amber-900">
+          {`🅰️ Альтернативний варіант ${displayAltIndex + 1} з ${alternativeCount}${
+            shortestRoute ? ` (+${diffFromShortestLabel} км від найкоротшого)` : ''
+          }`}
+        </div>
+      )}
 
       <div className="mt-2.5 grid grid-cols-3 gap-2">
         <StatBlock icon={<Clock />} label="Час" value={formatDuration(route.duration)} />
@@ -733,6 +770,11 @@ export default function SearchPanel({
   onModeChange,
   routes,
   selectedRoute,
+  alternativeRoutes,
+  isAlternativeMode,
+  altIndex,
+  shortestRoute,
+  onAlternativeClick,
   isRouting,
   routingError,
   onOpenLeaderboard,
@@ -988,17 +1030,17 @@ export default function SearchPanel({
             <div
               role="group"
               aria-label="Режим побудови маршруту"
-              className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+              className="flex items-stretch gap-1 rounded-xl bg-slate-100 p-1"
             >
               {MODE_OPTIONS.map((option) => {
-                const isActive = option.value === mode;
+                const isActive = !isAlternativeMode && option.value === mode;
                 return (
                   <button
                     key={option.value}
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => onModeChange(option.value)}
-                    className={`rounded-lg px-3 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                    className={`min-w-0 flex-1 rounded-lg px-2 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
                       isActive
                         ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
                         : 'text-slate-500 hover:text-slate-700'
@@ -1008,8 +1050,50 @@ export default function SearchPanel({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                aria-pressed={isAlternativeMode}
+                aria-label={
+                  alternativeRoutes.length > 0
+                    ? 'Альтернативний маршрут: показати наступний варіант'
+                    : 'Альтернативні маршрути відсутні'
+                }
+                title={
+                  alternativeRoutes.length > 0
+                    ? '🅰️ Альтернативний маршрут — натисніть, щоб перебрати наступний'
+                    : 'Альтернативних маршрутів немає'
+                }
+                onClick={onAlternativeClick}
+                disabled={alternativeRoutes.length === 0}
+                className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border px-2 py-2 text-sm font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+                  isAlternativeMode
+                    ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
+                    : 'border-transparent bg-white/60 text-slate-600 hover:bg-white hover:text-amber-700'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`flex h-5 w-5 items-center justify-center rounded-md text-[11px] font-extrabold leading-none ${
+                    isAlternativeMode
+                      ? 'bg-white/20 text-white'
+                      : 'bg-amber-100 text-amber-700'
+                  }`}
+                >
+                  А
+                </span>
+                {isAlternativeMode && alternativeRoutes.length > 0 && (
+                  <span className="text-[11px] font-semibold tabular-nums">
+                    {Math.min(altIndex, alternativeRoutes.length - 1) + 1}/
+                    {alternativeRoutes.length}
+                  </span>
+                )}
+              </button>
             </div>
-            <p className="mt-1.5 px-1 text-[11px] text-slate-500">{activeMode.hint}</p>
+            <p className="mt-1.5 px-1 text-[11px] text-slate-500">
+              {isAlternativeMode
+                ? 'Альтернативний варіант: натискайте «А», щоб показати наступний маршрут'
+                : activeMode.hint}
+            </p>
           </div>
 
           {isRouting && (
@@ -1052,6 +1136,10 @@ export default function SearchPanel({
               fuelSettings={fuelSettings}
               onFuelSettingsChange={handleFuelSettingsChange}
               onShowPoiOnMap={onShowPoiOnMap}
+              isAlternativeMode={isAlternativeMode}
+              altIndex={altIndex}
+              alternativeCount={alternativeRoutes.length}
+              shortestRoute={shortestRoute}
             />
           )}
 

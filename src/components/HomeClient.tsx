@@ -69,6 +69,11 @@ import {
   pickBestRoute,
   recalculateRouteMetrics,
 } from '@/services/routingService';
+import {
+  getAlternativeRoutes,
+  getCycledAltIndex,
+  getShortestRoute,
+} from '@/lib/routeAlternatives';
 import type { CamerasData } from '@/types/camera';
 import type { DriverProfile } from '@/types/gamification';
 import type { RoutePoi } from '@/types/poi';
@@ -252,6 +257,9 @@ export default function HomeClient() {
   const [routes, setRoutes] = useState<RouteAlternative[]>([]);
   // Маршрут, який користувач явно обрав кліком по сірій альтернативі на карті.
   const [selectedRouteOverride, setSelectedRouteOverride] = useState<string | null>(null);
+  // Етап 21: режим перебору альтернативних варіантів кнопкою «А».
+  const [isAlternativeMode, setIsAlternativeMode] = useState(false);
+  const [altIndex, setAltIndex] = useState(0);
   const [poiFocus, setPoiFocus] = useState<{ poi: RoutePoi; requestId: number } | null>(null);
   const poiFocusRequestRef = useRef(0);
   const [isRouting, setIsRouting] = useState(false);
@@ -719,6 +727,8 @@ export default function HomeClient() {
         if (!active) return;
         setRoutes(alternatives);
         setSelectedRouteOverride(null);
+        setIsAlternativeMode(false);
+        setAltIndex(0);
       } catch (error: unknown) {
         if (!active) return;
         const isAbort = error instanceof DOMException && error.name === 'AbortError';
@@ -757,20 +767,51 @@ export default function HomeClient() {
   }, [roads, cameras, roadEvents, bridges]);
 
   const bestRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
+  const alternativeRoutes = useMemo(() => getAlternativeRoutes(routes), [routes]);
+  const shortestRoute = useMemo(() => getShortestRoute(routes), [routes]);
   const selectedRoute = useMemo(() => {
-    if (!selectedRouteOverride) return bestRoute;
-    return routes.find((route) => route.id === selectedRouteOverride) ?? bestRoute;
-  }, [routes, selectedRouteOverride, bestRoute]);
+    if (selectedRouteOverride) {
+      return routes.find((route) => route.id === selectedRouteOverride) ?? bestRoute;
+    }
+    if (isAlternativeMode && alternativeRoutes.length > 0) {
+      return alternativeRoutes[altIndex % alternativeRoutes.length] ?? bestRoute;
+    }
+    return bestRoute;
+  }, [routes, selectedRouteOverride, bestRoute, isAlternativeMode, alternativeRoutes, altIndex]);
   const selectedRouteId = selectedRoute?.id ?? null;
 
-  const handleRouteSelect = useCallback((routeId: string) => {
-    setSelectedRouteOverride(routeId);
-  }, []);
+  const handleRouteSelect = useCallback(
+    (routeId: string) => {
+      const alternativeIndex = alternativeRoutes.findIndex((route) => route.id === routeId);
+      if (alternativeIndex >= 0) {
+        setAltIndex(alternativeIndex);
+        setIsAlternativeMode(true);
+      } else {
+        setIsAlternativeMode(false);
+      }
+      setSelectedRouteOverride(routeId);
+    },
+    [alternativeRoutes],
+  );
+
+  const handleAlternativeClick = useCallback(() => {
+    if (alternativeRoutes.length === 0) return;
+    const nextIndex = isAlternativeMode
+      ? getCycledAltIndex(altIndex, alternativeRoutes.length)
+      : 0;
+    const normalized = ((nextIndex % alternativeRoutes.length) + alternativeRoutes.length)
+      % alternativeRoutes.length;
+    setAltIndex(normalized);
+    setIsAlternativeMode(true);
+    setSelectedRouteOverride(alternativeRoutes[normalized].id);
+  }, [alternativeRoutes, isAlternativeMode, altIndex]);
 
   const handleModeChange = useCallback((nextMode: RouteMode) => {
     setMode(nextMode);
     // Зміна режиму знову обирає оптимальний маршрут («Швидкий» або «Комфорт»).
     setSelectedRouteOverride(null);
+    setIsAlternativeMode(false);
+    setAltIndex(0);
   }, []);
 
   // Камери, що лежать на активному маршруті, підсвічуються на карті.
@@ -847,6 +888,8 @@ export default function HomeClient() {
   const clearRouteState = useCallback(() => {
     setRoutes([]);
     setSelectedRouteOverride(null);
+    setIsAlternativeMode(false);
+    setAltIndex(0);
     setPoiFocus(null);
     setRoutingError(null);
     setIsRouting(false);
@@ -1359,6 +1402,11 @@ export default function HomeClient() {
         onModeChange={handleModeChange}
         routes={routes}
         selectedRoute={selectedRoute}
+        alternativeRoutes={alternativeRoutes}
+        isAlternativeMode={isAlternativeMode}
+        altIndex={altIndex}
+        shortestRoute={shortestRoute}
+        onAlternativeClick={handleAlternativeClick}
         isRouting={isRouting}
         routingError={routingError}
         onOpenLeaderboard={handleOpenLeaderboard}

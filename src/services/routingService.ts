@@ -20,6 +20,7 @@ import {
   findDetourBridgeForClosedRoutes,
   getRouteDurationPenaltySeconds,
 } from '@/lib/routeBridgePolicy';
+import { dedupeAndSortRoutes } from '@/lib/routeAlternatives';
 import {
   ROAD_EVENT_ROUTE_RADIUS_KM,
   isRoadEventActive,
@@ -37,7 +38,6 @@ import type {
 
 const ROUTE_ENDPOINT = '/api/route';
 const POIS_URL = '/pois.geojson';
-const MAX_ALTERNATIVES = 3;
 
 /** Крок дискретизації маршруту для оцінки покриття, км. */
 const MIN_SLICE_KM = 0.1;
@@ -277,7 +277,7 @@ export function getPenaltyMultiplier(rating: number): number {
 }
 
 /**
- * Запитує OSRM до 3 альтернативних маршрутів.
+ * Запитує OSRM альтернативні маршрути (базові + розширені via-варіанти для довгих поїздок).
  * Кидає Error, якщо маршрут побудувати неможливо.
  */
 export async function fetchOsrmRoutes(
@@ -285,6 +285,7 @@ export async function fetchOsrmRoutes(
   destination: MapPoint,
   signal?: AbortSignal,
   via?: MapPoint,
+  extended = false,
 ): Promise<OsrmRoute[]> {
   // Запит іде через серверний проксі /api/route, щоб уникнути CORS/User-Agent
   // обмежень публічного OSRM у продакшні.
@@ -298,6 +299,9 @@ export async function fetchOsrmRoutes(
   if (via) {
     params.set('viaLon', via.lng.toFixed(6));
     params.set('viaLat', via.lat.toFixed(6));
+  } else if (extended) {
+    // Перша побудова маршруту просить серверний проксі додати via-альтернативи.
+    params.set('extended', 'true');
   }
 
   const response = await fetch(`${ROUTE_ENDPOINT}?${params.toString()}`, {
@@ -326,16 +330,16 @@ export async function fetchOsrmRoutes(
   }
 
   const rawRoutes = data.routes ?? [];
-  const validRoutes = rawRoutes
-    .filter(
+  const validRoutes = dedupeAndSortRoutes(
+    rawRoutes.filter(
       (route) =>
         route.geometry?.type === 'LineString' &&
         Array.isArray(route.geometry.coordinates) &&
         route.geometry.coordinates.length >= 2 &&
         Number.isFinite(route.duration) &&
         Number.isFinite(route.distance),
-    )
-    .slice(0, MAX_ALTERNATIVES);
+    ),
+  );
 
   if (validRoutes.length === 0) {
     throw new Error('Маршрут між цими точками не знайдено');
@@ -862,7 +866,7 @@ export async function buildRouteAlternatives(
   signal?: AbortSignal,
 ): Promise<RouteAlternative[]> {
   const [rawRoutes, pois] = await Promise.all([
-    fetchOsrmRoutes(origin, destination, signal),
+    fetchOsrmRoutes(origin, destination, signal, undefined, true),
     loadPois().catch((error: unknown) => {
       console.error('Не вдалося завантажити /pois.geojson', error);
       return [] as readonly PoiFeature[];
@@ -907,7 +911,7 @@ export async function buildRouteAlternatives(
         bridges,
       ),
     );
-    return [...baseRoutes, ...detourRoutes];
+    return dedupeAndSortRoutes([...baseRoutes, ...detourRoutes]);
   } catch (error: unknown) {
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
       throw error;
