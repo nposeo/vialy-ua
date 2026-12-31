@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { findRoadsByRef } from '@/lib/roadsCatalog';
+import { normalizeUkrainianPhone } from '@/lib/authValidation';
 import {
   buildTelegramAlreadySubscribedMessage,
+  buildTelegramAuthContactKeyboard,
+  buildTelegramAuthPhonePromptMessage,
+  buildTelegramAuthSuccessMessage,
   buildTelegramRoadNotFoundMessage,
   buildTelegramSubscribedMessage,
   buildTelegramSubscriptionsEmptyMessage,
@@ -10,8 +14,10 @@ import {
   buildTelegramUnsubscribeKeyboard,
   buildTelegramUnsubscribedMessage,
   buildTelegramWelcomeMessage,
+  decodeTelegramAuthStart,
   decodeTelegramStartRoadRef,
   normalizeTelegramRoadRef,
+  normalizeTelegramUsername,
 } from '@/lib/telegram';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
 import {
@@ -33,11 +39,18 @@ interface TelegramChat {
   type?: string;
 }
 
+interface TelegramContact {
+  phone_number?: string;
+  first_name?: string;
+  user_id?: number;
+}
+
 interface TelegramMessage {
   message_id?: number;
   chat?: TelegramChat;
   from?: TelegramUser;
   text?: string;
+  contact?: TelegramContact;
 }
 
 interface TelegramCallbackQuery {
@@ -155,10 +168,146 @@ async function sendUnavailable(chatId: number): Promise<void> {
   );
 }
 
+interface TelegramAuthRequest {
+  id: string;
+  device_id: string;
+  status: string;
+  expires_at?: string | null;
+}
+
+async function handleAuthStart(
+  chatId: number,
+  deviceId: string,
+  from: TelegramUser | undefined,
+): Promise<void> {
+  if (!from?.id) {
+    await sendTelegramMessage(chatId, '😔 Не вдалося визначити ваш Telegram-акаунт.');
+    return;
+  }
+  try {
+    const admin = requireAdmin();
+    const { data, error } = await admin
+      .from('telegram_auth_requests')
+      .select('id, device_id, status, expires_at')
+      .eq('device_id', deviceId)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+
+    const request = data as TelegramAuthRequest | null;
+    if (!request || (request.expires_at && Date.parse(request.expires_at) < Date.now())) {
+      await sendTelegramMessage(
+        chatId,
+        '⚠️ Посилання для входу недійсне або застаріле. Поверніться на сайт Vialy UA і спробуйте ще раз.',
+      );
+      return;
+    }
+
+    const { error: updateError } = await admin
+      .from('telegram_auth_requests')
+      .update({
+        telegram_id: from.id,
+        telegram_username: normalizeTelegramUsername(from.username ?? '') || null,
+        telegram_first_name: from.first_name?.trim() || null,
+      })
+      .eq('id', request.id)
+      .eq('status', 'pending');
+    if (updateError) throw new Error(updateError.message);
+
+    await sendTelegramMessage(
+      chatId,
+      buildTelegramAuthPhonePromptMessage(),
+      buildTelegramAuthContactKeyboard(),
+    );
+  } catch (error) {
+    console.error('Telegram auth start failed:', error);
+    await sendUnavailable(chatId);
+  }
+}
+
+async function handleAuthContact(message: TelegramMessage): Promise<void> {
+  const chatId = message.chat?.id;
+  const from = message.from;
+  const contact = message.contact;
+  if (!chatId || !from?.id || !contact) return;
+
+  if (!contact.user_id || contact.user_id !== from.id) {
+    await sendTelegramMessage(
+      chatId,
+      '⚠️ Будь ласка, підтвердіть власний номер телефону кнопкою нижче.',
+      buildTelegramAuthContactKeyboard(),
+    );
+    return;
+  }
+
+  const phone = normalizeUkrainianPhone(contact.phone_number);
+  if (!phone) {
+    await sendTelegramMessage(
+      chatId,
+      '⚠️ Не вдалося розпізнати український номер. Підтвердіть номер, що починається з +380.',
+      buildTelegramAuthContactKeyboard(),
+    );
+    return;
+  }
+
+  try {
+    const admin = requireAdmin();
+    const { data, error } = await admin
+      .from('telegram_auth_requests')
+      .select('id, device_id, status, expires_at')
+      .eq('telegram_id', from.id)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+
+    const request = data as TelegramAuthRequest | null;
+    if (!request || (request.expires_at && Date.parse(request.expires_at) < Date.now())) {
+      await sendTelegramMessage(
+        chatId,
+        '⚠️ Немає активного запиту входу. Відкрийте сайт Vialy UA і натисніть «Увійти через Telegram» ще раз.',
+        { remove_keyboard: true },
+      );
+      return;
+    }
+
+    const { error: updateError } = await admin
+      .from('telegram_auth_requests')
+      .update({
+        status: 'completed',
+        phone,
+        telegram_id: from.id,
+        telegram_username: normalizeTelegramUsername(from.username ?? '') || null,
+        telegram_first_name: from.first_name?.trim() || null,
+        completed_at: new Date().toISOString(),
+      })
+      .eq('id', request.id)
+      .eq('status', 'pending');
+    if (updateError) throw new Error(updateError.message);
+
+    await sendTelegramMessage(chatId, buildTelegramAuthSuccessMessage(phone), {
+      remove_keyboard: true,
+    });
+  } catch (error) {
+    console.error('Telegram auth contact failed:', error);
+    await sendUnavailable(chatId);
+  }
+}
+
 async function handleStart(
   chatId: number,
   args: string,
+  from: TelegramUser | undefined,
 ): Promise<void> {
+  const authDeviceId = decodeTelegramAuthStart(args);
+  if (authDeviceId) {
+    await handleAuthStart(chatId, authDeviceId, from);
+    return;
+  }
+
   const roadRef = extractStartRoadRef(args);
   if (!roadRef) {
     await sendTelegramMessage(chatId, buildTelegramWelcomeMessage());
@@ -283,14 +432,21 @@ async function processUpdate(update: TelegramUpdate): Promise<void> {
 
   const message = update.message;
   const chatId = message?.chat?.id;
+  if (!chatId) return;
+
+  if (message?.contact) {
+    await handleAuthContact(message);
+    return;
+  }
+
   const text = typeof message?.text === 'string' ? message.text.trim() : '';
-  if (!chatId || !text) return;
+  if (!text) return;
 
   const parsedCommand = parseCommand(text);
   if (parsedCommand) {
     switch (parsedCommand.command) {
       case 'start':
-        await handleStart(chatId, parsedCommand.args);
+        await handleStart(chatId, parsedCommand.args, message?.from);
         return;
       case 'list':
         await handleList(chatId);

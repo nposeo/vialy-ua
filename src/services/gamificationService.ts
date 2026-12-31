@@ -108,6 +108,40 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+/**
+ * Запам’ятовує канонічний device_id (наприклад, після злиття профілю з акаунтом).
+ * Повертає нормалізований UUID.
+ */
+export function setStoredDeviceId(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (!UUID_PATTERN.test(normalized)) return getOrCreateDeviceId();
+
+  memoryDeviceId = normalized;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, normalized);
+    } catch {
+      // Сховище недоступне — ідентифікатор працює з пам’яті.
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Ротує анонімний device_id (після виходу з акаунта), щоб новий гостьовий
+ * профіль не отримав доступу до балів акаунта. Скидає й локальні голоси.
+ */
+export function rotateDeviceId(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(HELPFUL_VOTES_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  return setStoredDeviceId(generateDeviceId());
+}
+
 function readHelpfulVotedIds(): Set<number> {
   if (typeof window === 'undefined') return new Set();
 

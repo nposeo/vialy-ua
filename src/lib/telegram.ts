@@ -6,6 +6,9 @@
 
 export const TELEGRAM_SUBSCRIBE_BUTTON_LABEL = 'Підписатися на трасу в Telegram';
 
+const UUID_ONLY_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const REF_LATIN_TO_CYRILLIC: Record<string, string> = {
   M: 'М',
   H: 'Н',
@@ -230,4 +233,63 @@ export function buildTelegramRoadEventMessage(input: {
     : 'без коментаря';
   const link = escapeTelegramHtml(input.link);
   return `🚨 <b>Нова подія на трасі ${ref}:</b> ${label}. Коментар: ${comment}. Дивитись на карті: ${link}`;
+}
+
+/** Кодує device_id для Telegram deep-link входу: auth_<uuid>. */
+export function encodeTelegramAuthStart(deviceId: string): string {
+  if (typeof deviceId !== 'string') return '';
+  const value = deviceId.trim().toLowerCase();
+  if (!UUID_ONLY_PATTERN.test(value)) return '';
+  return `auth_${value}`;
+}
+
+/** Декодує payload auth_<uuid> із /start; повертає нижній регістр UUID або null. */
+export function decodeTelegramAuthStart(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  if (!value.toLowerCase().startsWith('auth_')) return null;
+  const deviceId = value.slice('auth_'.length).trim().toLowerCase();
+  return UUID_ONLY_PATTERN.test(deviceId) ? deviceId : null;
+}
+
+/** Deep-link на бота для підтвердження входу з конкретного пристрою. */
+export function buildTelegramAuthDeepLink(
+  deviceId: string,
+  username: string | null | undefined,
+): string {
+  const start = encodeTelegramAuthStart(deviceId);
+  const bot = normalizeTelegramUsername(username);
+  if (!start || !bot) return '';
+  return `https://t.me/${encodeURIComponent(bot)}?start=${start}`;
+}
+
+/** Reply-клавіатура з кнопкою підтвердження номера телефону. */
+export function buildTelegramAuthContactKeyboard(): {
+  keyboard: Array<Array<{ text: string; request_contact: boolean }>>;
+  resize_keyboard: boolean;
+  one_time_keyboard: boolean;
+} {
+  return {
+    keyboard: [[{ text: '📱 Підтвердити номер телефону', request_contact: true }]],
+    resize_keyboard: true,
+    one_time_keyboard: true,
+  };
+}
+
+export function buildTelegramAuthPhonePromptMessage(): string {
+  return [
+    '🔐 <b>Вхід у Vialy UA</b>',
+    '',
+    'Щоб завершити вхід, підтвердіть свій номер телефону кнопкою нижче.',
+    'Номер використовується лише для прив’язки до профілю водія.',
+  ].join('\n');
+}
+
+export function buildTelegramAuthSuccessMessage(phone: string): string {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  const formatted =
+    digits.length === 12 && digits.startsWith('380')
+      ? `+${digits.slice(0, 3)} ${digits.slice(3, 5)} ${digits.slice(5, 8)} ${digits.slice(8, 10)} ${digits.slice(10, 12)}`
+      : (phone ?? '').trim();
+  return `✅ <b>Номер підтверджено:</b> ${escapeTelegramHtml(formatted)}\n\nПоверніться на сайт Vialy UA — вхід завершиться автоматично.`;
 }

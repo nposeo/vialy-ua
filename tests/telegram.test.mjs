@@ -5,6 +5,10 @@ import { readFile } from 'node:fs/promises';
 import {
   TELEGRAM_SUBSCRIBE_BUTTON_LABEL,
   buildTelegramAlreadySubscribedMessage,
+  buildTelegramAuthContactKeyboard,
+  buildTelegramAuthDeepLink,
+  buildTelegramAuthPhonePromptMessage,
+  buildTelegramAuthSuccessMessage,
   buildTelegramRoadDegradationMessage,
   buildTelegramRoadEventMessage,
   buildTelegramRoadNotFoundMessage,
@@ -16,7 +20,9 @@ import {
   buildTelegramUnsubscribedMessage,
   buildTelegramUnsubscribeKeyboard,
   buildTelegramWelcomeMessage,
+  decodeTelegramAuthStart,
   decodeTelegramStartRoadRef,
+  encodeTelegramAuthStart,
   encodeTelegramStartRoadRef,
   escapeTelegramHtml,
   normalizeTelegramRoadRef,
@@ -170,6 +176,31 @@ test('telegram: повідомлення про нову подію на тра�
     link: 'https://vialy.ua/?road=m-05-1',
   });
   assert.match(noComment, /без коментаря/);
+});
+
+test('telegram: deep-link входу auth_<uuid> і клавіатура підтвердження телефону', () => {
+  const deviceId = '123E4567-E89B-42D3-A456-426614174000';
+  assert.equal(encodeTelegramAuthStart(deviceId), 'auth_123e4567-e89b-42d3-a456-426614174000');
+  assert.equal(encodeTelegramAuthStart('bad'), '');
+  assert.equal(decodeTelegramAuthStart('auth_123e4567-e89b-42d3-a456-426614174000'), deviceId.toLowerCase());
+  assert.equal(decodeTelegramAuthStart('road_M_05'), null);
+  assert.equal(decodeTelegramAuthStart('auth_not-uuid'), null);
+  assert.equal(decodeTelegramAuthStart(''), null);
+
+  assert.equal(
+    buildTelegramAuthDeepLink(deviceId, '@vialy_ua_bot'),
+    'https://t.me/vialy_ua_bot?start=auth_123e4567-e89b-42d3-a456-426614174000',
+  );
+
+  const keyboard = buildTelegramAuthContactKeyboard();
+  assert.equal(keyboard.keyboard[0][0].text, '📱 Підтвердити номер телефону');
+  assert.equal(keyboard.keyboard[0][0].request_contact, true);
+  assert.equal(keyboard.resize_keyboard, true);
+  assert.equal(keyboard.one_time_keyboard, true);
+
+  assert.match(buildTelegramAuthPhonePromptMessage(), /підтверд/i);
+  assert.match(buildTelegramAuthPhonePromptMessage(), /номер/i);
+  assert.match(buildTelegramAuthSuccessMessage('+380671234567'), /\+380 67 123 45 67/);
 });
 
 test('telegram: міграція telegram_subscriptions містить таблицю, унікальність і RLS', async () => {

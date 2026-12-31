@@ -5,6 +5,9 @@ import type { FeatureCollection, Geometry, LineString } from 'geojson';
 import { AlertTriangle, Coins, HelpCircle, Loader2, Zap } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
 import AlertsLayer from '@/components/AlertsLayer';
+import AuthAccountButton from '@/components/AuthAccountButton';
+import AuthModal from '@/components/AuthModal';
+import UserProfileModal from '@/components/UserProfileModal';
 import BridgeDrawer from '@/components/BridgeDrawer';
 import BridgesModal from '@/components/BridgesModal';
 import DriveModeModal from '@/components/DriveModeModal';
@@ -37,8 +40,16 @@ import {
 import {
   getOrCreateDeviceId,
   getOrCreateDriverProfile,
+  rotateDeviceId,
+  setStoredDeviceId,
   updateDriverNickname,
 } from '@/services/gamificationService';
+import {
+  fetchAuthProfile,
+  logoutAuth,
+  type AuthProfileResult,
+  type LinkedAccounts,
+} from '@/services/authService';
 import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
 import type { PublishDriveSessionResult } from '@/services/driveModeService';
 import type { DriverFix } from '@/services/navigationService';
@@ -310,11 +321,16 @@ export default function HomeClient() {
 
   // Гейміфікація: анонімний device_id у localStorage, профіль водія та модалка лідерів.
   // device_id читається лише в браузері й не впливає на серверну розмітку.
-  const [deviceId] = useState<string | null>(() =>
+  const [deviceId, setDeviceId] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : getOrCreateDeviceId(),
   );
   const [profile, setProfile] = useState<DriverProfile | null>(null);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [authLinked, setAuthLinked] = useState<LinkedAccounts | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const authCheckTokenRef = useRef(0);
 
   // Етап 15: режим «Оцінити відрізок» (пакетна оцінка цілої ділянки дороги).
   const [paintActive, setPaintActive] = useState(false);
@@ -420,6 +436,38 @@ export default function HomeClient() {
       })
       .catch(() => {
         // Профіль довантажиться пізніше (у картці відгуку чи в рейтингу) — застосунок працює далі.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [deviceId]);
+
+  // Перевірка опціональної сесії водія: якщо користувач увійшов, профіль і бали
+  // акаунта мають вищий пріоритет, а локальний device_id замінюється канонічним.
+  useEffect(() => {
+    if (!deviceId) return;
+    let active = true;
+    const token = ++authCheckTokenRef.current;
+
+    fetchAuthProfile(deviceId)
+      .then((response) => {
+        if (!active || token !== authCheckTokenRef.current) return;
+        if (response.authenticated && response.profile && response.deviceId && response.linked) {
+          setAuthUserId(response.userId ?? response.linked.authUserId ?? 'authenticated');
+          setAuthLinked(response.linked);
+          setProfile(response.profile);
+          if (response.deviceId !== deviceId) {
+            const canonical = setStoredDeviceId(response.deviceId);
+            if (canonical !== deviceId) setDeviceId(canonical);
+          }
+        } else {
+          setAuthUserId(null);
+          setAuthLinked(null);
+        }
+      })
+      .catch(() => {
+        // Мережева помилка не блокує анонімну роботу карти.
       });
 
     return () => {
@@ -990,6 +1038,56 @@ export default function HomeClient() {
     setProfile(updated);
   }, []);
 
+  const applyAuthResult = useCallback(
+    (result: {
+      profile?: DriverProfile;
+      deviceId?: string;
+      linked?: LinkedAccounts | null;
+    }) => {
+      if (result.profile) setProfile(result.profile);
+      if (result.linked) {
+        setAuthLinked(result.linked);
+        setAuthUserId(result.linked.authUserId ?? 'authenticated');
+      }
+      if (result.deviceId) {
+        const canonical = setStoredDeviceId(result.deviceId);
+        setDeviceId((previous) => (previous === canonical ? previous : canonical));
+      }
+    },
+    [],
+  );
+
+  const handleAuthModalAuthenticated = useCallback(
+    (result: {
+      profile?: DriverProfile;
+      deviceId?: string;
+      linked?: LinkedAccounts;
+      mode?: 'login' | 'linked';
+    }) => {
+      applyAuthResult(result);
+      setAuthModalOpen(false);
+    },
+    [applyAuthResult],
+  );
+
+  const handleProfileSync = useCallback(
+    (result: AuthProfileResult) => {
+      applyAuthResult(result);
+    },
+    [applyAuthResult],
+  );
+
+  const handleLogout = useCallback(async () => {
+    authCheckTokenRef.current += 1;
+    await logoutAuth();
+    const fresh = rotateDeviceId();
+    setAuthUserId(null);
+    setAuthLinked(null);
+    setProfile(null);
+    setProfileModalOpen(false);
+    setDeviceId(fresh);
+  }, []);
+
   const handleOpenLeaderboard = useCallback(() => {
     setLeaderboardOpen(true);
   }, []);
@@ -1351,6 +1449,27 @@ export default function HomeClient() {
         />
       )}
 
+      {authModalOpen && deviceId && (
+        <AuthModal
+          open
+          deviceId={deviceId}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthenticated={handleAuthModalAuthenticated}
+        />
+      )}
+
+      {profileModalOpen && (
+        <UserProfileModal
+          open
+          profile={profile}
+          deviceId={deviceId}
+          linked={authLinked}
+          onClose={() => setProfileModalOpen(false)}
+          onProfileSync={handleProfileSync}
+          onLogout={handleLogout}
+        />
+      )}
+
       <FeedbackModal
         open={feedbackOpen}
         tgUsername={appSettings.feedback_tg_username}
@@ -1374,6 +1493,13 @@ export default function HomeClient() {
           className="absolute right-3 top-[72px] z-[15] flex flex-col gap-2 md:right-5 md:top-5"
           aria-label="Додаткові інструменти карти"
         >
+          <AuthAccountButton
+            authenticated={Boolean(authUserId)}
+            profile={profile}
+            linked={authLinked}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenProfile={() => setProfileModalOpen(true)}
+          />
           <button
             type="button"
             onClick={() => setFeedbackOpen(true)}
