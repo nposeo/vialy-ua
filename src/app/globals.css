@@ -399,6 +399,12 @@ main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
   bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
 }
 
+/* Верхній блок правого стека (звук, приціл, «Їхати без GPS») стоїть прямо
+   над нижніми круглими кнопками й ніколи не зміщується від правого краю. */
+.vialy-map-actions-dock {
+  bottom: calc(11rem + env(safe-area-inset-bottom, 0px));
+}
+
 main[data-install-banner="true"] .vialy-bottom-dock,
 main[data-install-banner="true"] .vialy-floating-actions {
   bottom: calc(0.75rem + var(--vialy-install-banner-height, 0px) + 0.75rem);

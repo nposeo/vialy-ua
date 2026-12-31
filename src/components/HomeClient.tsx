@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureCollection, Geometry, LineString } from 'geojson';
-import { AlertTriangle, Coins, HelpCircle, Loader2, Zap } from 'lucide-react';
+import { AlertTriangle, Coins, HelpCircle, Loader2 } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
 import AlertsLayer from '@/components/AlertsLayer';
 import AuthAccountButton from '@/components/AuthAccountButton';
@@ -297,6 +297,11 @@ export default function HomeClient() {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [powerOutagesOpen, setPowerOutagesOpen] = useState(false);
+  const [searchPanelCollapsed, setSearchPanelCollapsed] = useState(true);
+  const handleDeadReckoningChange = useCallback((active: boolean) => {
+    // Етап 19: на старті «Їхати без GPS» згортаємо велику картку маршруту.
+    if (active) setSearchPanelCollapsed(true);
+  }, []);
   const [showAlerts, setShowAlerts] = useState(false);
   const [alertsRegions, setAlertsRegions] = useState<FeatureCollection<
     Geometry,
@@ -1360,6 +1365,8 @@ export default function HomeClient() {
         onFlagRoadEvent={handleFlagRoadEvent}
         onMapCenterChange={setMapCenter}
         onDriverFixChange={handleDriverFixChange}
+        onDeadReckoningChange={handleDeadReckoningChange}
+        searchPanelCollapsed={searchPanelCollapsed}
         paintActive={paintActive}
         paintSelectionMode={paintSelectionMode}
         paintColor={paintStatus.color}
@@ -1413,6 +1420,8 @@ export default function HomeClient() {
         onOpenBridges={handleOpenBridges}
         closedBridgesCount={closedBridgesCount}
         onShowPoiOnMap={handleShowPoiOnMap}
+        isCollapsed={searchPanelCollapsed}
+        onCollapsedChange={setSearchPanelCollapsed}
       />
       )}
 
@@ -1538,16 +1547,18 @@ export default function HomeClient() {
           легенду та плаваючі кнопки внизу. */}
       {!paintActive && (
         <div
-          className="absolute right-3 top-[72px] z-[15] flex flex-col items-center gap-2 md:top-5"
+          className="fixed right-3 top-[72px] z-[15] flex w-11 flex-col items-center gap-2 md:top-5"
           aria-label="Додаткові інструменти карти"
         >
-          <AuthAccountButton
-            authenticated={Boolean(authUserId)}
-            profile={profile}
-            linked={authLinked}
-            onOpenAuth={() => setAuthModalOpen(true)}
-            onOpenProfile={() => setProfileModalOpen(true)}
-          />
+          <div className="self-end">
+            <AuthAccountButton
+              authenticated={Boolean(authUserId)}
+              profile={profile}
+              linked={authLinked}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onOpenProfile={() => setProfileModalOpen(true)}
+            />
+          </div>
           <button
             type="button"
             onClick={() => setFeedbackOpen(true)}
@@ -1566,20 +1577,11 @@ export default function HomeClient() {
           >
             <Coins className="h-5 w-5" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            onClick={() => setPowerOutagesOpen(true)}
-            aria-label="Графіки відключення світла"
-            title="⚡ Графіки відключення світла"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-yellow-200 bg-yellow-50/95 text-yellow-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 active:scale-95"
-          >
-            <Zap className="h-5 w-5" aria-hidden="true" />
-          </button>
         </div>
       )}
 
       {/* Плаваючі кнопки праворуч унизу: єдиний вертикальний стек без накладання. */}
-      <div className="vialy-floating-actions vialy-bottom-dock absolute right-3 z-[15] flex flex-col-reverse items-center gap-2.5">
+      <div className="vialy-floating-actions vialy-bottom-dock fixed right-3 z-20 flex flex-col-reverse items-center gap-2.5">
         {!paintActive && (
           <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
         )}

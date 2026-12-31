@@ -145,6 +145,10 @@ interface MapCanvasProps {
   onMapCenterChange?: (center: MapPoint) => void;
   /** Повідомляє батьківському компоненту про нову GPS-фіксацію («Моє місцезнаходження»). */
   onDriverFixChange?: (fix: DriverFix | null) => void;
+  /** Повідомляє про старт/зупинку інерційної навігації без GPS. */
+  onDeadReckoningChange?: (active: boolean) => void;
+  /** Чи згорнута панель пошуку (під час розгорнутої плашка без GPS ховається). */
+  searchPanelCollapsed?: boolean;
   /** Етап 15: режим «Оцінити відрізок» активний. */
   paintActive?: boolean;
   paintSelectionMode?: PaintSelectionMode;
@@ -1752,6 +1756,8 @@ export default function MapCanvas({
   onFlagRoadEvent,
   onMapCenterChange,
   onDriverFixChange,
+  onDeadReckoningChange,
+  searchPanelCollapsed = true,
   paintActive = false,
   paintSelectionMode = 'route',
   paintColor = '#22c55e',
@@ -2434,6 +2440,12 @@ export default function MapCanvas({
   }, [cancelDeadReckoning, startGeolocation]);
 
   /** Кнопка «🧭 Їхати без GPS»: запускає інерційну навігацію навіть без дозволу геолокації. */
+  // Повідомляємо батьківському компоненту про стан інерційної навігації,
+  // щоб SearchPanel автоматично згорнувся на старті «Їхати без GPS».
+  useEffect(() => {
+    onDeadReckoningChange?.(isDeadReckoning);
+  }, [isDeadReckoning, onDeadReckoningChange]);
+
   const handleStartDeadReckoning = useCallback(() => {
     if (soundEnabledRef.current) {
       primeNavigationAudio();
@@ -2984,10 +2996,14 @@ export default function MapCanvas({
         (window as Window & { __vialyMap?: MapLibreMap }).__vialyMap = map;
       }
 
-      map.addControl(
-        new maplibre.NavigationControl({ showCompass: false, visualizePitch: false }),
-        'bottom-right',
-      );
+      // На смартфонах мапа масштабується жестом pinch-to-zoom, тому стандартний
+      // контрол «+ / −» лишаємо тільки на широких екранах, де він не заважає.
+      if (window.matchMedia('(min-width: 768px)').matches) {
+        map.addControl(
+          new maplibre.NavigationControl({ showCompass: false, visualizePitch: false }),
+          'bottom-right',
+        );
+      }
       map.addControl(new maplibre.AttributionControl({ compact: true }));
 
       const notifyMapCenter = (): void => {
@@ -3834,7 +3850,11 @@ export default function MapCanvas({
         aria-label="Інтерактивна карта якості автомобільних доріг України"
       />
 
-      <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex flex-col items-center gap-2 px-3 md:top-4">
+      <div
+        className={`pointer-events-none absolute inset-x-0 z-40 flex flex-col items-center gap-2 px-3 md:top-4 ${
+          isDeadReckoning ? 'top-[76px]' : 'top-3'
+        }`}
+      >
         {!paintActive && navMode !== 'off' && navAlert && (
           <div
             role="alert"
@@ -3859,7 +3879,7 @@ export default function MapCanvas({
           </div>
         )}
 
-        {!paintActive && isDeadReckoning && selectedRoute && (
+        {!paintActive && isDeadReckoning && selectedRoute && searchPanelCollapsed && (
           <div
             role="status"
             aria-live="polite"
@@ -3870,6 +3890,11 @@ export default function MapCanvas({
               <span className="whitespace-nowrap text-amber-700">
                 • ~{virtualSpeedKmh} км/год
               </span>
+              {navProgress && (
+                <span className="whitespace-nowrap text-slate-700">
+                  • {formatNavRemaining(navProgress.remainingKm, navProgress.remainingMinutes)}
+                </span>
+              )}
               {drPaused && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
                   ⏸️ пауза
@@ -3919,21 +3944,21 @@ export default function MapCanvas({
       </div>
 
       {!paintActive && (
-      <div className="pointer-events-none absolute right-3 bottom-[11rem] z-30 flex flex-col items-center gap-2">
+      <div className="vialy-map-actions-dock pointer-events-none fixed right-3 z-20 flex w-11 flex-col items-center gap-2.5">
         {gpsError && (
           <div
             role="alert"
-            className="pointer-events-auto max-w-[260px] rounded-xl border border-red-200 bg-red-50/95 px-3 py-2 text-[11px] font-semibold leading-snug text-red-700 shadow-md backdrop-blur"
+            className="pointer-events-auto w-max max-w-[260px] self-end rounded-xl border border-red-200 bg-red-50/95 px-3 py-2 text-[11px] font-semibold leading-snug text-red-700 shadow-md backdrop-blur"
           >
             {gpsError}
           </div>
         )}
 
-        {isTracking && selectedRoute && navProgress && (
+        {isTracking && selectedRoute && navProgress && !isDeadReckoning && (
           <div
             role="status"
             aria-live="polite"
-            className="vialy-nav-progress pointer-events-auto flex max-w-[260px] flex-col items-end gap-0.5 rounded-2xl border border-blue-200/80 bg-white/95 px-3.5 py-2 text-right text-xs font-bold text-slate-800 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.35)] backdrop-blur-md"
+            className="vialy-nav-progress pointer-events-auto flex w-max max-w-[260px] flex-col items-end gap-0.5 self-end rounded-2xl border border-blue-200/80 bg-white/95 px-3.5 py-2 text-right text-xs font-bold text-slate-800 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.35)] backdrop-blur-md"
           >
             <span
               className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${
@@ -3957,7 +3982,7 @@ export default function MapCanvas({
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-auto rounded-xl border border-blue-100 bg-white/95 px-3 py-2 text-[11px] font-semibold text-blue-700 shadow-md backdrop-blur"
+            className="pointer-events-auto w-max max-w-[260px] self-end rounded-xl border border-blue-100 bg-white/95 px-3 py-2 text-[11px] font-semibold text-blue-700 shadow-md backdrop-blur"
           >
             Визначаємо місцезнаходження…
           </div>
@@ -3969,7 +3994,7 @@ export default function MapCanvas({
             onClick={handleStartDeadReckoning}
             aria-label="Їхати без GPS (інерційна навігація по маршруту)"
             title="Їхати без GPS (інерційна навігація по маршруту)"
-            className="vialy-dr-start-button pointer-events-auto inline-flex h-11 items-center gap-2 rounded-full border border-amber-300 bg-white/95 px-3.5 text-xs font-bold text-amber-900 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.45)] backdrop-blur-md transition hover:border-amber-400 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            className="vialy-dr-start-button pointer-events-auto inline-flex h-11 shrink-0 items-center gap-2 self-end whitespace-nowrap rounded-full border border-amber-300 bg-white/95 px-3.5 text-xs font-bold text-amber-900 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.45)] backdrop-blur-md transition hover:border-amber-400 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <span aria-hidden="true" className="text-base leading-none">
               🧭

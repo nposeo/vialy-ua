@@ -94,6 +94,10 @@ interface SearchPanelProps {
   closedBridgesCount?: number;
   /** Центрує карту на POI, вибраному зі списку «по дорозі». */
   onShowPoiOnMap: (poi: RoutePoi) => void;
+  /** Чи згорнута панель пошуку (контролюється батьківським компонентом). */
+  isCollapsed: boolean;
+  /** Повідомляє батьківському компоненту про згортання/розгортання панелі. */
+  onCollapsedChange: (collapsed: boolean) => void;
 }
 
 interface AddressFieldProps {
@@ -781,10 +785,10 @@ export default function SearchPanel({
   onOpenBridges,
   closedBridgesCount = 0,
   onShowPoiOnMap,
+  isCollapsed,
+  onCollapsedChange,
 }: SearchPanelProps) {
   const activeMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
-  // Етап 14: за замовчуванням панель компактна — один рядок «Куди їдемо?».
-  const [isCollapsed, setIsCollapsed] = useState(true);
 
   // Пальне: налаштування з localStorage; під час гідрації використовуємо
   // дефолтний знімок, а після монтування useSyncExternalStore віддає збережений.
@@ -800,18 +804,21 @@ export default function SearchPanel({
 
   const fastRoute = useMemo(() => pickBestRoute(routes, 'fast'), [routes]);
 
-  const handleExpand = useCallback((focusDestination: boolean) => {
-    setIsCollapsed(false);
-    if (!focusDestination) return;
-    window.setTimeout(() => {
-      const input = document.getElementById('destination-input') as HTMLInputElement | null;
-      input?.focus();
-    }, 0);
-  }, []);
+  const handleExpand = useCallback(
+    (focusDestination: boolean) => {
+      onCollapsedChange(false);
+      if (!focusDestination) return;
+      window.setTimeout(() => {
+        const input = document.getElementById('destination-input') as HTMLInputElement | null;
+        input?.focus();
+      }, 0);
+    },
+    [onCollapsedChange],
+  );
 
   const handleCollapse = useCallback(() => {
-    setIsCollapsed(true);
-  }, []);
+    onCollapsedChange(true);
+  }, [onCollapsedChange]);
 
   const collapsedDestination = destinationQuery.trim()
     ? destinationQuery.trim()
