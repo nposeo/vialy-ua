@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Radio, X } from 'lucide-react';
 import {
   DETECTOR_SENSITIVITY_LEVELS,
   SENSITIVITY_META,
@@ -178,13 +178,11 @@ export default function DriveModeModal({
         <button
           type="button"
           onClick={handleOpen}
-          aria-label="Відкрити режим поїздки з детектором ям"
-          className="vialy-drive-button pointer-events-auto inline-flex min-h-12 items-center gap-1.5 rounded-full border border-sky-300 bg-linear-to-r from-sky-600 to-indigo-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-[0_14px_35px_-10px_rgba(37,99,235,0.7)] transition hover:from-sky-700 hover:to-indigo-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/70 active:scale-95"
+          aria-label="Режим поїздки"
+          title="Режим поїздки"
+          className="vialy-drive-button pointer-events-auto inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-sky-300 bg-linear-to-r from-sky-600 to-indigo-600 text-white shadow-[0_14px_35px_-10px_rgba(37,99,235,0.7)] transition hover:from-sky-700 hover:to-indigo-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/70 active:scale-95"
         >
-          <span aria-hidden="true" className="text-base leading-none">
-            📡
-          </span>
-          <span>Режим поїздки</span>
+          <Radio className="h-5 w-5 shrink-0" aria-hidden="true" />
         </button>
       )}
 

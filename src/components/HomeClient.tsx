@@ -1331,7 +1331,7 @@ export default function HomeClient() {
 
   return (
     <main
-      className="relative h-screen w-screen overflow-hidden bg-slate-200 supports-[height:100dvh]:h-[100dvh]"
+      className="fixed inset-0 w-full max-w-[100vw] overflow-x-hidden bg-slate-200"
       data-drawer-open={selectedRoad || selectedBridge ? 'true' : 'false'}
       data-install-banner={installBannerVisible ? 'true' : 'false'}
     >
@@ -1418,7 +1418,7 @@ export default function HomeClient() {
 
       {!paintActive && (
         <div
-          className={`vialy-legend-wrap absolute bottom-4 left-3 z-10 md:bottom-6 md:left-6 ${
+          className={`vialy-legend-wrap vialy-bottom-dock absolute left-3 z-10 md:left-6 ${
             selectedRoad ? 'hidden md:block' : ''
           }`}
         >
@@ -1538,7 +1538,7 @@ export default function HomeClient() {
           легенду та плаваючі кнопки внизу. */}
       {!paintActive && (
         <div
-          className="absolute right-3 top-[72px] z-[15] flex flex-col gap-2 md:right-5 md:top-5"
+          className="absolute right-3 top-[72px] z-[15] flex flex-col items-center gap-2 md:top-5"
           aria-label="Додаткові інструменти карти"
         >
           <AuthAccountButton
@@ -1553,33 +1553,33 @@ export default function HomeClient() {
             onClick={() => setFeedbackOpen(true)}
             aria-label="Залишити побажання або пропозицію"
             title="Залишити побажання або пропозицію"
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-sky-200 bg-white/95 text-sky-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-sky-300 hover:bg-sky-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 active:scale-95"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-sky-200 bg-white/95 text-sky-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-sky-300 hover:bg-sky-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 active:scale-95"
           >
-            <HelpCircle className="h-[18px] w-[18px]" aria-hidden="true" />
+            <HelpCircle className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={() => setSupportOpen(true)}
             aria-label="Підтримати проєкт або ЗСУ"
             title="Підтримати проєкт або ЗСУ"
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-amber-50/95 text-amber-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-95"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-amber-200 bg-amber-50/95 text-amber-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-95"
           >
-            <Coins className="h-[18px] w-[18px]" aria-hidden="true" />
+            <Coins className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={() => setPowerOutagesOpen(true)}
             aria-label="Графіки відключення світла"
             title="⚡ Графіки відключення світла"
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-yellow-200 bg-yellow-50/95 text-yellow-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 active:scale-95"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-yellow-200 bg-yellow-50/95 text-yellow-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 active:scale-95"
           >
-            <Zap className="h-[18px] w-[18px]" aria-hidden="true" />
+            <Zap className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
       )}
 
       {/* Плаваючі кнопки праворуч унизу: єдиний вертикальний стек без накладання. */}
-      <div className="vialy-floating-actions absolute bottom-28 right-3 z-[15] flex flex-col-reverse items-end gap-2.5 md:right-5">
+      <div className="vialy-floating-actions vialy-bottom-dock absolute right-3 z-[15] flex flex-col-reverse items-center gap-2.5">
         {!paintActive && (
           <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
         )}

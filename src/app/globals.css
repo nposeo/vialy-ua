@@ -347,22 +347,14 @@ button:disabled {
 }
 
 /*
- * Коли плашка видима, легенда та кнопки масштабу піднімаються над нею,
+ * Коли плашка видима, кнопки масштабу піднімаються над нею,
  * щоб керування картою залишалося доступним.
  */
-main[data-install-banner="true"] .vialy-legend-wrap {
-  bottom: calc(1rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
-}
-
 main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
   margin-bottom: calc(16px + var(--vialy-install-banner-height, 0px) + 0.75rem);
 }
 
 @media (min-width: 768px) {
-  main[data-install-banner="true"] .vialy-legend-wrap {
-    bottom: calc(1.5rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
-  }
-
   main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
     margin-bottom: calc(24px + var(--vialy-install-banner-height, 0px) + 0.75rem);
   }
@@ -396,20 +388,20 @@ main[data-install-banner="true"] .maplibregl-ctrl-bottom-right {
   background-color: rgba(100, 116, 139, 0.7);
 }
 
+/* Спільна нижня лінія для легенди та правого стека кнопок з урахуванням safe-area iOS. */
+.vialy-bottom-dock {
+  bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
 /* Контейнер плаваючих кнопок праворуч унизу: над контролами масштабу й
    з відступом від легенди ліворуч. Кнопки всередині — у потоці стека. */
 .vialy-floating-actions {
-  bottom: calc(7.25rem + env(safe-area-inset-bottom, 0px));
+  bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
 }
 
-@media (min-width: 768px) {
-  .vialy-floating-actions {
-    bottom: 7.25rem;
-  }
-}
-
+main[data-install-banner="true"] .vialy-bottom-dock,
 main[data-install-banner="true"] .vialy-floating-actions {
-  bottom: calc(7.25rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
+  bottom: calc(0.75rem + var(--vialy-install-banner-height, 0px) + 0.75rem);
 }
 
 main[data-drawer-open="true"] .vialy-add-event-button {
@@ -907,7 +899,7 @@ main[data-drawer-open="true"] .vialy-add-event-button {
   will-change: transform;
 }
 
-/* Маркери точок А і Б у режимі «Закрасити ділянку» */
+/* Маркери точок А і Б у режимі «Оцінити дорогу» */
 .vialy-paint-marker {
   display: inline-flex;
   align-items: center;

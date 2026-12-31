@@ -2,10 +2,7 @@
 
 import { useEffect } from 'react';
 import { MessageCircleQuestion, Send, X } from 'lucide-react';
-import {
-  buildFeedbackTelegramUrl,
-  formatTelegramHandle,
-} from '@/lib/appSettings';
+import { buildFeedbackTelegramUrl } from '@/lib/appSettings';
 
 interface FeedbackModalProps {
   open: boolean;
@@ -27,7 +24,6 @@ export default function FeedbackModal({ open, tgUsername, onClose }: FeedbackMod
   if (!open) return null;
 
   const telegramUrl = buildFeedbackTelegramUrl(tgUsername);
-  const handle = formatTelegramHandle(tgUsername);
 
   return (
     <div
@@ -67,18 +63,6 @@ export default function FeedbackModal({ open, tgUsername, onClose }: FeedbackMod
         </div>
 
         <div className="space-y-3 px-4 py-4">
-          <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
-            <p className="text-sm font-bold text-slate-900">
-              Прямий чат у Telegram
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              Напишіть, що варто покращити на карті Vialy UA: неточні оцінки доріг,
-              перекриття, нові шари, зручність навігації. Відповідаємо на кожне
-              повідомлення.
-            </p>
-            <p className="mt-2.5 font-mono text-sm font-extrabold text-sky-700">{handle}</p>
-          </div>
-
           <a
             href={telegramUrl}
             target="_blank"
@@ -86,7 +70,7 @@ export default function FeedbackModal({ open, tgUsername, onClose }: FeedbackMod
             className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-extrabold text-white shadow-[0_14px_30px_-12px_rgba(2,132,199,0.8)] transition hover:bg-sky-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/70 active:scale-[0.99]"
           >
             <Send className="h-4 w-4" aria-hidden="true" />
-            Написати в Telegram {handle}
+            Написати в Telegram
           </a>
 
           <p className="text-center text-[11px] leading-relaxed text-slate-500">

@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, Camera, Info, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Info, RefreshCw } from 'lucide-react';
 import { RATING_COLORS } from '@/types/road';
 
 interface MapLegendProps {
@@ -55,15 +55,15 @@ export default function MapLegend({
 }: MapLegendProps) {
   return (
     <div
-      className={`vialy-legend pointer-events-auto w-[212px] rounded-2xl border border-slate-200/80 bg-white/95 p-3 shadow-[0_12px_35px_-10px_rgba(15,23,42,0.28)] backdrop-blur-md ${className}`}
+      className={`vialy-legend pointer-events-auto w-auto max-w-[200px] rounded-2xl border border-slate-200/80 bg-white/95 px-2.5 py-2 shadow-[0_12px_35px_-10px_rgba(15,23,42,0.28)] backdrop-blur-md ${className}`}
       aria-label="Легенда карти"
     >
-      <div className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">
-        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+      <div className="mb-1.5 flex items-center gap-1 text-[9px] font-bold uppercase tracking-[0.12em] text-slate-500">
+        <Info className="h-3 w-3" aria-hidden="true" />
         Стан покриття
       </div>
 
-      <ul className="space-y-1.5">
+      <ul className="space-y-1">
         {ROAD_LEGEND.map((item) => (
           <li key={item.label} className="flex items-center gap-2.5" title={item.title}>
             <span
@@ -83,70 +83,43 @@ export default function MapLegend({
 
       {showRoutes && (
         <div className="vialy-legend-routes mt-2.5 space-y-1.5 border-t border-slate-200 pt-2.5">
-          <div className="flex items-center gap-2.5 text-[11px] font-medium text-slate-700">
-            <span className="h-1 w-7 shrink-0 rounded-full bg-blue-600" aria-hidden="true" />
+          <div className="flex items-center gap-2 text-[10px] font-medium leading-tight text-slate-700">
+            <span className="h-1 w-5 shrink-0 rounded-full bg-blue-600" aria-hidden="true" />
             Обраний маршрут
           </div>
-          <div className="flex items-center gap-2.5 text-[11px] font-medium text-slate-500">
-            <span className="h-1 w-7 shrink-0 rounded-full bg-slate-400 opacity-50" aria-hidden="true" />
+          <div className="flex items-center gap-2 text-[10px] font-medium leading-tight text-slate-500">
+            <span className="h-1 w-5 shrink-0 rounded-full bg-slate-400 opacity-50" aria-hidden="true" />
             Альтернативний маршрут
           </div>
         </div>
       )}
 
-      {onToggleCameras && (
-        <div className="vialy-legend-cameras mt-2.5 border-t border-slate-200 pt-2.5">
-          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
-            <input
-              type="checkbox"
-              checked={showCameras}
-              onChange={(event) => onToggleCameras(event.target.checked)}
-              className="h-4 w-4 shrink-0 cursor-pointer accent-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
-            />
-            <Camera className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
-            <span>Показувати камери</span>
-          </label>
-
-          {showCameras && (
-            <div className="vialy-legend-camera-items mt-2 space-y-1.5">
-              <div className="flex items-center gap-2.5 text-[11px] font-medium text-slate-700">
-                <span className="vialy-legend-camera-icon" aria-hidden="true" />
-                Камера автофіксації
-              </div>
-              {showRoutes && (
-                <div className="flex items-center gap-2.5 text-[11px] font-medium text-slate-700">
-                  <span
-                    className="vialy-legend-camera-icon vialy-legend-camera-icon--active"
-                    aria-hidden="true"
-                  />
-                  Камера на маршруті
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {onToggleAlerts && (
-        <div className="vialy-legend-alerts mt-2.5 border-t border-slate-200 pt-2.5">
-          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
-            <input
-              type="checkbox"
-              checked={showAlerts}
-              onChange={(event) => onToggleAlerts(event.target.checked)}
-              className="h-4 w-4 shrink-0 cursor-pointer accent-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400"
-            />
-            <span aria-hidden="true">🚨</span>
-            <span>Карта тривог</span>
-          </label>
-          {showAlerts && (
-            <div className="mt-2 flex items-center gap-2.5 text-[11px] font-medium text-slate-700">
-              <span
-                className="h-3.5 w-5 shrink-0 rounded-sm border border-red-500 bg-red-500/25"
-                aria-hidden="true"
+      {(onToggleCameras || onToggleAlerts) && (
+        <div className="mt-1.5 space-y-1 border-t border-slate-200 pt-1.5">
+          {onToggleCameras && (
+            <label className="vialy-legend-cameras flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold leading-tight text-slate-800">
+              <input
+                type="checkbox"
+                checked={showCameras}
+                onChange={(event) => onToggleCameras(event.target.checked)}
+                className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
               />
-              Активна повітряна тривога
-            </div>
+              <span aria-hidden="true">📷</span>
+              <span>Показувати камери</span>
+            </label>
+          )}
+
+          {onToggleAlerts && (
+            <label className="vialy-legend-alerts flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold leading-tight text-slate-800">
+              <input
+                type="checkbox"
+                checked={showAlerts}
+                onChange={(event) => onToggleAlerts(event.target.checked)}
+                className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400"
+              />
+              <span aria-hidden="true">🚨</span>
+              <span>Карта тривог</span>
+            </label>
           )}
         </div>
       )}

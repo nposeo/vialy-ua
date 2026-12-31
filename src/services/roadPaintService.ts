@@ -121,7 +121,7 @@ export interface PaintHintInput {
   isRouting: boolean;
 }
 
-/** Підказка поточного кроку в нижній панелі режиму «Закрасити ділянку». */
+/** Підказка поточного кроку в нижній панелі режиму «Оцінити дорогу». */
 export function getPaintHint(input: PaintHintInput): string {
   const { selectionMode, selectedCount, hasStartPoint, isRouting } = input;
 

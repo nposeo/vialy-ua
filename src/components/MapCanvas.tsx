@@ -1718,7 +1718,7 @@ function createMarkerElement(kind: 'origin' | 'destination'): HTMLDivElement {
   return element;
 }
 
-/** Круглий маркер точки А / Б у режимі «Закрасити ділянку». */
+/** Круглий маркер точки А / Б у режимі «Оцінити дорогу». */
 function createPaintMarkerElement(kind: 'a' | 'b'): HTMLDivElement {
   const element = document.createElement('div');
   element.className = `vialy-paint-marker vialy-paint-marker--${kind}`;
@@ -3808,12 +3808,6 @@ export default function MapCanvas({
   }, [selectedRouteId]);
 
   const isTracking = (gpsActive || isDeadReckoning) && navMode !== 'off';
-  const locationButtonLabel =
-    navMode === 'course_up'
-      ? 'Навігатор'
-      : navMode === 'follow'
-        ? 'Слідкування'
-        : 'Моє місцезнаходження';
   const locationButtonAriaLabel = isDeadReckoning
     ? 'Режим без GPS: увімкнути звичайний GPS'
     : !gpsActive
@@ -3882,7 +3876,16 @@ export default function MapCanvas({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleAdjustDeadReckoningSpeed(DEAD_RECKONING_SPEED_STEP_KMH)}
+                aria-label={`Збільшити швидкість на ${DEAD_RECKONING_SPEED_STEP_KMH} км/год`}
+                title="Збільшити швидкість"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-sm font-extrabold text-slate-800 transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.98]"
+              >
+                +{DEAD_RECKONING_SPEED_STEP_KMH} км/год
+              </button>
               <button
                 type="button"
                 onClick={handleToggleDeadReckoningPause}
@@ -3903,15 +3906,6 @@ export default function MapCanvas({
               </button>
               <button
                 type="button"
-                onClick={() => handleAdjustDeadReckoningSpeed(DEAD_RECKONING_SPEED_STEP_KMH)}
-                aria-label={`Збільшити швидкість на ${DEAD_RECKONING_SPEED_STEP_KMH} км/год`}
-                title="Збільшити швидкість"
-                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-sm font-extrabold text-slate-800 transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.98]"
-              >
-                +{DEAD_RECKONING_SPEED_STEP_KMH} км/год
-              </button>
-              <button
-                type="button"
                 onClick={handleImHereOnRoute}
                 aria-label="Я тут — притягнути стрілку до найближчої точки маршруту від центру екрана"
                 title="Я тут — синхронізувати позицію з центром карти"
@@ -3925,7 +3919,7 @@ export default function MapCanvas({
       </div>
 
       {!paintActive && (
-      <div className="pointer-events-none absolute right-3 bottom-[21.5rem] z-30 flex flex-col items-end gap-2 md:right-4 md:bottom-[21.75rem]">
+      <div className="pointer-events-none absolute right-3 bottom-[11rem] z-30 flex flex-col items-center gap-2">
         {gpsError && (
           <div
             role="alert"
@@ -4006,12 +4000,12 @@ export default function MapCanvas({
               ? 'Звук попереджень увімкнено — натисніть, щоб вимкнути'
               : 'Звук попереджень вимкнено — натисніть, щоб увімкнути'
           }
-          className="vialy-nav-sound-button pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200/90 bg-white/95 text-slate-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          className="vialy-nav-sound-button pointer-events-auto inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/95 text-slate-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
         >
           {soundEnabled ? (
-            <Volume2 className="h-4 w-4" aria-hidden="true" />
+            <Volume2 className="h-5 w-5" aria-hidden="true" />
           ) : (
-            <VolumeX className="h-4 w-4" aria-hidden="true" />
+            <VolumeX className="h-5 w-5" aria-hidden="true" />
           )}
         </button>
 
@@ -4020,7 +4014,7 @@ export default function MapCanvas({
           onClick={handleLocationClick}
           aria-label={locationButtonAriaLabel}
           title={locationButtonAriaLabel}
-          className={`vialy-location-button pointer-events-auto inline-flex h-11 items-center gap-2 rounded-full border px-3 text-xs font-bold shadow-[0_12px_30px_-10px_rgba(15,23,42,0.45)] backdrop-blur-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+          className={`vialy-location-button pointer-events-auto inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border shadow-[0_12px_30px_-10px_rgba(15,23,42,0.45)] backdrop-blur-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
             navMode === 'course_up'
               ? 'border-sky-400/70 bg-linear-to-r from-blue-600 to-sky-500 text-white hover:from-blue-700 hover:to-sky-600'
               : navMode === 'follow'
@@ -4033,7 +4027,6 @@ export default function MapCanvas({
           ) : (
             <Navigation className="h-5 w-5 shrink-0" aria-hidden="true" />
           )}
-          <span className="hidden sm:inline">{locationButtonLabel}</span>
         </button>
       </div>
       )}
