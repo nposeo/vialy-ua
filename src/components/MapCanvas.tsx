@@ -65,6 +65,24 @@ import {
   type ScreenWakeLockSentinelLike,
 } from '@/services/navigationService';
 import {
+  ANTI_SPOOF_MAX_ROUTE_DISTANCE_METERS,
+  DEAD_RECKONING_SPEED_STEP_KMH,
+  DEAD_RECKONING_TICK_MS,
+  GPS_LOSS_TIMEOUT_MS,
+  adjustVirtualSpeedKmh,
+  advanceDeadReckoning,
+  applyDeviceMotionToSpeedKmh,
+  buildDeadReckoningFix,
+  buildDeadReckoningProgress,
+  checkGpsSpoofing,
+  findNearestRouteKm,
+  getDefaultCruiseSpeedKmh,
+  getRouteTotalKm,
+  selectVirtualSpeedKmh,
+  shouldExitDeadReckoning,
+  updateRecoveryStreak,
+} from '@/services/deadReckoningService';
+import {
   collectPaintIdsFromFeatures,
   type PaintSelectionMode,
 } from '@/services/roadPaintService';
@@ -201,6 +219,20 @@ const ROUTE_OVERLAY_MIN_ZOOM = 6;
 
 /** Тривалість плавної анімації переміщення маркера авто між GPS-фіксаціями. */
 const DRIVER_MOVE_DURATION_MS = 900;
+
+/**
+ * iOS 13+ вимагає явного дозволу на акселерометр (DeviceMotionEvent) під час жесту.
+ * Викликаємо мовчки: якщо API немає або дозвіл відхилено, інерційний режим працює без нього.
+ */
+function requestDeviceMotionPermission(): void {
+  if (typeof window === 'undefined' || !('DeviceMotionEvent' in window)) return;
+  const ctor = window.DeviceMotionEvent as typeof DeviceMotionEvent & {
+    requestPermission?: () => Promise<'granted' | 'denied'>;
+  };
+  if (typeof ctor.requestPermission === 'function') {
+    void ctor.requestPermission().catch(() => undefined);
+  }
+}
 
 /**
  * Зуми появи підписів трас: P/T — з 8, M/H — з 5.
@@ -1768,6 +1800,13 @@ export default function MapCanvas({
   const [navAlert, setNavAlert] = useState<NavigationAlert | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
+  // Етап 19: інерційна навігація без GPS (РЕБ / тунелі / заздалегідь спланована поїздка).
+  const [isDeadReckoning, setIsDeadReckoning] = useState(false);
+  const [drPaused, setDrPaused] = useState(false);
+  const [virtualSpeedKmh, setVirtualSpeedKmh] = useState(80);
+  const [drProgressKm, setDrProgressKm] = useState(0);
+  const [drMapDetached, setDrMapDetached] = useState(false);
+
   const watchIdRef = useRef<number | null>(null);
   const gpsActiveRef = useRef(false);
   const gpsFixRef = useRef<DriverFix | null>(null);
@@ -1778,6 +1817,20 @@ export default function MapCanvas({
   const alertTimerRef = useRef<number | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockSentinelLike | null>(null);
   const pulseRafRef = useRef<number | null>(null);
+  const isDeadReckoningRef = useRef(false);
+  const drManualRef = useRef(false);
+  const drPausedRef = useRef(false);
+  const virtualSpeedRef = useRef(80);
+  const drCruiseSpeedRef = useRef(80);
+  const drProgressRef = useRef(0);
+  const drMapDetachedRef = useRef(false);
+  const lastValidGpsFixRef = useRef<DriverFix | null>(null);
+  const lastValidGpsAtRef = useRef(0);
+  const lastValidGpsProgressKmRef = useRef<number | null>(null);
+  const lastValidGpsSpeedKmhRef = useRef<number | null>(null);
+  const wasFollowingRouteRef = useRef(false);
+  const recoveryStreakRef = useRef(0);
+  const lastMotionSpeedShownRef = useRef(80);
   const driverAnimRef = useRef<DriverAnimationState>({
     raf: null,
     displayed: null,
@@ -1797,11 +1850,26 @@ export default function MapCanvas({
     [routes, selectedRouteId],
   );
 
+  /** Інерційний прогрес по маршруту та синтетична фіксація для стрілки (етап 19). */
+  const drProgress = useMemo<RouteProgress | null>(() => {
+    if (!isDeadReckoning || !selectedRoute) return null;
+    return buildDeadReckoningProgress(selectedRoute, drProgressKm);
+  }, [isDeadReckoning, selectedRoute, drProgressKm]);
+
+  const drFix = useMemo<DriverFix | null>(() => {
+    if (!isDeadReckoning || !selectedRoute) return null;
+    return buildDeadReckoningFix(selectedRoute, drProgressKm, virtualSpeedKmh, 15);
+  }, [isDeadReckoning, selectedRoute, drProgressKm, virtualSpeedKmh]);
+
   /** Прогрес водія по активному маршруту (км, час, прив'язка до дороги). */
   const navProgress = useMemo<RouteProgress | null>(() => {
+    if (drProgress) return drProgress;
     if (!selectedRoute || !gpsFix) return null;
     return computeRouteProgress(selectedRoute, gpsFix);
-  }, [selectedRoute, gpsFix]);
+  }, [drProgress, selectedRoute, gpsFix]);
+
+  /** Активна позиція для стрілки авто: інерційна або реальна GPS. */
+  const displayFix = isDeadReckoning ? drFix : gpsFix;
 
   const routeHazards = useMemo<RouteHazard[]>(
     () => (selectedRoute ? collectRouteHazards(selectedRoute) : []),
@@ -1965,53 +2033,18 @@ export default function MapCanvas({
     poiPopupRef.current = null;
   }, []);
 
-  /** Обробляє нову GPS-фіксацію: оновлює маркер, «Моє місцезнаходження» та попередження. */
-  const applyGeolocationFix = useCallback((position: GeolocationPosition) => {
-    const coords = position.coords;
-    const rawHeading = coords.heading;
-    const rawSpeed = coords.speed;
-    const fix: DriverFix = {
-      lon: coords.longitude,
-      lat: coords.latitude,
-      accuracy:
-        typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy)
-          ? coords.accuracy
-          : 20,
-      heading:
-        typeof rawHeading === 'number' && Number.isFinite(rawHeading) && rawHeading >= 0
-          ? normalizeHeading(rawHeading)
-          : null,
-      speed:
-        typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= 0
-          ? rawSpeed
-          : null,
-      timestamp: position.timestamp,
-    };
-
-    gpsFixRef.current = fix;
-    setGpsFix(fix);
-    setGpsError(null);
-    latestRef.current.onDriverFixChange?.(fix);
-
-    if (navModeRef.current === 'off') return;
-
-    const current = latestRef.current;
-    const activeRoute =
-      current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
-    if (!activeRoute) return;
-    const progress = computeRouteProgress(activeRoute, fix);
-    if (!progress) return;
-
+  /** Показує та озвучує попередження про камери/події для позиції на маршруті. */
+  const processNavigationAlerts = useCallback((progressKm: number) => {
     // Камери: окремі етапи за 500 м (голос) і за 100 м (4 бипи + голос).
     const cameraPending = collectCameraStageAlerts(
       hazardsRef.current,
-      progress.progressKm,
+      progressKm,
       alertedHazardKeysRef.current,
     );
     // Події на дорозі: попередження в межах 600 м, як і раніше.
     const eventPending = collectPendingNavigationAlerts(
       hazardsRef.current.filter((hazard) => hazard.kind === 'event'),
-      progress.progressKm,
+      progressKm,
       alertedHazardKeysRef.current,
     );
     if (cameraPending.length === 0 && eventPending.length === 0) return;
@@ -2070,6 +2103,189 @@ export default function MapCanvas({
     }
   }, []);
 
+  /** Вмикає інерційний режим без GPS (автоматично або кнопкою «Їхати без GPS»). */
+  const enterDeadReckoning = useCallback(
+    (options?: { manual?: boolean; initialProgressKm?: number | null }) => {
+      if (isDeadReckoningRef.current) return;
+      const current = latestRef.current;
+      const route =
+        current.routes.find((item) => item.id === current.selectedRouteId) ?? null;
+      if (!route) return;
+      const totalKm = getRouteTotalKm(route);
+      if (totalKm === null) return;
+
+      const cruise = getDefaultCruiseSpeedKmh(route);
+      const rawStart =
+        typeof options?.initialProgressKm === 'number' &&
+        Number.isFinite(options.initialProgressKm)
+          ? options.initialProgressKm
+          : (lastValidGpsProgressKmRef.current ?? 0);
+      const startKm = Math.min(totalKm, Math.max(0, rawStart));
+      const selectedSpeed = selectVirtualSpeedKmh(lastValidGpsSpeedKmhRef.current, cruise);
+
+      drCruiseSpeedRef.current = cruise;
+      virtualSpeedRef.current = selectedSpeed.speedKmh;
+      lastMotionSpeedShownRef.current = selectedSpeed.speedKmh;
+      drProgressRef.current = startKm;
+      drPausedRef.current = false;
+      isDeadReckoningRef.current = true;
+      drManualRef.current = options?.manual === true;
+      recoveryStreakRef.current = 0;
+      drMapDetachedRef.current = false;
+      lastValidGpsAtRef.current = Date.now();
+      setVirtualSpeedKmh(selectedSpeed.speedKmh);
+      setDrProgressKm(startKm);
+      setDrPaused(false);
+      setDrMapDetached(false);
+      setIsDeadReckoning(true);
+      setGpsError(null);
+
+      if (options?.manual && navModeRef.current === 'off') {
+        navModeRef.current = 'course_up';
+        setNavMode('course_up');
+      }
+      processNavigationAlerts(startKm);
+    },
+    [processNavigationAlerts],
+  );
+
+  /** Плавно повертає звичайне GPS-ведення після 3 валідних точок у радіусі 150 м. */
+  const exitDeadReckoning = useCallback(
+    (fix: DriverFix, progress: RouteProgress) => {
+      isDeadReckoningRef.current = false;
+      drManualRef.current = false;
+      recoveryStreakRef.current = 0;
+      drPausedRef.current = false;
+      drMapDetachedRef.current = false;
+      setIsDeadReckoning(false);
+      setDrPaused(false);
+      setDrMapDetached(false);
+      gpsFixRef.current = fix;
+      setGpsFix(fix);
+      latestRef.current.onDriverFixChange?.(fix);
+      lastValidGpsFixRef.current = fix;
+      lastValidGpsAtRef.current = Date.now();
+      lastValidGpsProgressKmRef.current = progress.progressKm;
+      wasFollowingRouteRef.current =
+        progress.distanceToRouteMeters <= ANTI_SPOOF_MAX_ROUTE_DISTANCE_METERS;
+      if (fix.speed !== null && Number.isFinite(fix.speed)) {
+        lastValidGpsSpeedKmhRef.current = fix.speed * 3.6;
+      }
+      processNavigationAlerts(progress.progressKm);
+    },
+    [processNavigationAlerts],
+  );
+
+  /** Вимикає інерційний режим без спроби відновити GPS (напр., водій вимкнув навігацію). */
+  const cancelDeadReckoning = useCallback(() => {
+    if (!isDeadReckoningRef.current) return;
+    isDeadReckoningRef.current = false;
+    drManualRef.current = false;
+    recoveryStreakRef.current = 0;
+    drPausedRef.current = false;
+    drMapDetachedRef.current = false;
+    setIsDeadReckoning(false);
+    setDrPaused(false);
+    setDrMapDetached(false);
+  }, []);
+
+  /** Обробляє нову GPS-фіксацію: фільтр спуфінгу, маркер, «Моє місцезнаходження» та попередження. */
+  const applyGeolocationFix = useCallback(
+    (position: GeolocationPosition) => {
+      const coords = position.coords;
+      const rawHeading = coords.heading;
+      const rawSpeed = coords.speed;
+      const fix: DriverFix = {
+        lon: coords.longitude,
+        lat: coords.latitude,
+        accuracy:
+          typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy)
+            ? coords.accuracy
+            : 20,
+        heading:
+          typeof rawHeading === 'number' && Number.isFinite(rawHeading) && rawHeading >= 0
+            ? normalizeHeading(rawHeading)
+            : null,
+        speed:
+          typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= 0
+            ? rawSpeed
+            : null,
+        timestamp: position.timestamp,
+      };
+
+      setGpsError(null);
+      const current = latestRef.current;
+      const activeRoute =
+        current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
+      const navActive = navModeRef.current !== 'off';
+
+      // Поза навігацією або без активного маршруту — звичайне «Моє місцезнаходження».
+      if (!navActive || !activeRoute) {
+        gpsFixRef.current = fix;
+        setGpsFix(fix);
+        latestRef.current.onDriverFixChange?.(fix);
+        lastValidGpsFixRef.current = fix;
+        lastValidGpsAtRef.current = Date.now();
+        lastValidGpsProgressKmRef.current = null;
+        wasFollowingRouteRef.current = false;
+        return;
+      }
+
+      const progress = computeRouteProgress(activeRoute, fix);
+      if (!progress) return;
+
+      // У режимі без GPS точки GPS лише рахуються для плавного виходу (3 поспіль ≤ 150 м).
+      if (isDeadReckoningRef.current) {
+        // Ручний режим «Їхати без GPS» не перериваємо через випадкові GPS-фіксації:
+        // водій сам вирішує, коли повернутися до звичайного GPS.
+        if (drManualRef.current) return;
+        if (progress.distanceToRouteMeters > ANTI_SPOOF_MAX_ROUTE_DISTANCE_METERS) {
+          recoveryStreakRef.current = 0;
+          return;
+        }
+        recoveryStreakRef.current = updateRecoveryStreak(
+          recoveryStreakRef.current,
+          progress.distanceToRouteMeters,
+        );
+        lastValidGpsAtRef.current = Date.now();
+        if (shouldExitDeadReckoning(recoveryStreakRef.current)) {
+          exitDeadReckoning(fix, progress);
+        }
+        return;
+      }
+
+      const verdict = checkGpsSpoofing({
+        fix,
+        previousValidFix: lastValidGpsFixRef.current,
+        distanceToRouteMeters: progress.distanceToRouteMeters,
+        wasFollowingRoute: wasFollowingRouteRef.current,
+      });
+      if (verdict.rejected) {
+        // Підміна РЕБ/спуфінг: координату відкидаємо й автоматично переходимо на інерцію.
+        enterDeadReckoning({
+          initialProgressKm: lastValidGpsProgressKmRef.current,
+        });
+        return;
+      }
+
+      gpsFixRef.current = fix;
+      setGpsFix(fix);
+      latestRef.current.onDriverFixChange?.(fix);
+      lastValidGpsFixRef.current = fix;
+      lastValidGpsAtRef.current = Date.now();
+      lastValidGpsProgressKmRef.current = progress.progressKm;
+      wasFollowingRouteRef.current =
+        progress.distanceToRouteMeters <= ANTI_SPOOF_MAX_ROUTE_DISTANCE_METERS;
+      const speedKmh =
+        fix.speed !== null && Number.isFinite(fix.speed) ? fix.speed * 3.6 : verdict.speedKmh;
+      if (typeof speedKmh === 'number' && Number.isFinite(speedKmh) && speedKmh >= 0) {
+        lastValidGpsSpeedKmhRef.current = speedKmh;
+      }
+      processNavigationAlerts(progress.progressKm);
+    },
+    [enterDeadReckoning, exitDeadReckoning, processNavigationAlerts],
+  );
+
   /**
    * Запускає GPS: `getCurrentPosition` для швидкої першої фіксації та
    * `watchPosition` для подальшого «м'якого» супроводу. У тихому режимі
@@ -2098,6 +2314,8 @@ export default function MapCanvas({
         }
         gpsActiveRef.current = false;
         setGpsActive(false);
+        // Якщо водій уже в інерційному режимі без GPS, не вимикаємо навігацію.
+        if (isDeadReckoningRef.current) return;
         navModeRef.current = 'off';
         setNavMode('off');
         if (silent) return;
@@ -2180,10 +2398,24 @@ export default function MapCanvas({
       primeNavigationAudio();
       primeNavigationSpeech();
     }
+    requestDeviceMotionPermission();
+
+    // Вихід із ручного/автоматичного режиму без GPS: повертаємось до звичайного GPS.
+    if (isDeadReckoningRef.current) {
+      cancelDeadReckoning();
+      if (!gpsActiveRef.current || watchIdRef.current === null) {
+        navModeRef.current = 'follow';
+        setNavMode('follow');
+        lastValidGpsAtRef.current = Date.now();
+        startGeolocation();
+      }
+      return;
+    }
 
     if (!gpsActiveRef.current || watchIdRef.current === null) {
       navModeRef.current = 'follow';
       setNavMode('follow');
+      lastValidGpsAtRef.current = Date.now();
       startGeolocation();
       return;
     }
@@ -2191,6 +2423,7 @@ export default function MapCanvas({
     if (navModeRef.current === 'off') {
       navModeRef.current = 'follow';
       setNavMode('follow');
+      lastValidGpsAtRef.current = Date.now();
     } else if (navModeRef.current === 'follow') {
       navModeRef.current = 'course_up';
       setNavMode('course_up');
@@ -2198,10 +2431,149 @@ export default function MapCanvas({
       navModeRef.current = 'off';
       setNavMode('off');
     }
-  }, [startGeolocation]);
+  }, [cancelDeadReckoning, startGeolocation]);
 
-  // Wake Lock: екран не гас, поки водій у режимі слідкування / навігатора.
-  const trackingActive = gpsActive && navMode !== 'off';
+  /** Кнопка «🧭 Їхати без GPS»: запускає інерційну навігацію навіть без дозволу геолокації. */
+  const handleStartDeadReckoning = useCallback(() => {
+    if (soundEnabledRef.current) {
+      primeNavigationAudio();
+      primeNavigationSpeech();
+    }
+    requestDeviceMotionPermission();
+    const current = latestRef.current;
+    const route =
+      current.routes.find((item) => item.id === current.selectedRouteId) ?? null;
+    if (!route) return;
+
+    let startKm = lastValidGpsProgressKmRef.current;
+    if (startKm === null && gpsFixRef.current) {
+      const progress = computeRouteProgress(route, gpsFixRef.current);
+      if (
+        progress &&
+        progress.distanceToRouteMeters <= ANTI_SPOOF_MAX_ROUTE_DISTANCE_METERS
+      ) {
+        startKm = progress.progressKm;
+      }
+    }
+    enterDeadReckoning({ manual: true, initialProgressKm: startKm ?? 0 });
+  }, [enterDeadReckoning]);
+
+  const handleToggleDeadReckoningPause = useCallback(() => {
+    const next = !drPausedRef.current;
+    drPausedRef.current = next;
+    setDrPaused(next);
+  }, []);
+
+  const handleAdjustDeadReckoningSpeed = useCallback((deltaKmh: number) => {
+    const next = adjustVirtualSpeedKmh(virtualSpeedRef.current, deltaKmh);
+    virtualSpeedRef.current = next;
+    drCruiseSpeedRef.current = next;
+    lastMotionSpeedShownRef.current = next;
+    setVirtualSpeedKmh(next);
+  }, []);
+
+  /** «📍 Я тут»: притягує стрілку до найближчої точки маршруту від центру екрана. */
+  const handleImHereOnRoute = useCallback(() => {
+    const current = latestRef.current;
+    const route =
+      current.routes.find((item) => item.id === current.selectedRouteId) ?? null;
+    const map = mapRef.current;
+    if (!route || !map) return;
+    const center = map.getCenter();
+    const nearest = findNearestRouteKm(route, center.lng, center.lat);
+    if (!nearest) return;
+    drProgressRef.current = nearest.km;
+    setDrProgressKm(nearest.km);
+    drMapDetachedRef.current = false;
+    setDrMapDetached(false);
+    processNavigationAlerts(nearest.km);
+  }, [processNavigationAlerts]);
+
+  // Етап 19: скидаємо стан антиспуфінгу й інерції при зміні активного маршруту.
+  useEffect(() => {
+    lastValidGpsProgressKmRef.current = null;
+    wasFollowingRouteRef.current = false;
+    recoveryStreakRef.current = 0;
+    lastValidGpsAtRef.current = Date.now();
+    cancelDeadReckoning();
+  }, [selectedRouteId, cancelDeadReckoning]);
+
+  // Вимкнення навігації (напр., кнопкою «Моє місцезнаходження») зупиняє інерційний рух.
+  useEffect(() => {
+    if (navMode === 'off') cancelDeadReckoning();
+  }, [navMode, cancelDeadReckoning]);
+
+  // Годинник інерційного режиму: кожні 500 мс просуває стрілку по маршруту через @turf/along.
+  useEffect(() => {
+    if (!isDeadReckoning || !selectedRoute || navMode === 'off') return undefined;
+    const timer = window.setInterval(() => {
+      if (drPausedRef.current) return;
+      const current = latestRef.current;
+      const route =
+        current.routes.find((item) => item.id === current.selectedRouteId) ?? null;
+      if (!route) return;
+      const next = advanceDeadReckoning({
+        route,
+        currentKm: drProgressRef.current,
+        speedKmh: virtualSpeedRef.current,
+        deltaMs: DEAD_RECKONING_TICK_MS,
+      });
+      if (!next) return;
+      if (next.km !== drProgressRef.current) {
+        drProgressRef.current = next.km;
+        setDrProgressKm(next.km);
+        processNavigationAlerts(next.km);
+      }
+      if (next.finished && !drPausedRef.current) {
+        drPausedRef.current = true;
+        setDrPaused(true);
+      }
+    }, DEAD_RECKONING_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [isDeadReckoning, selectedRoute, navMode, processNavigationAlerts]);
+
+  // Детектор глушіння/втрати GPS: якщо понад 5 с немає валідної фіксації — переходимо на інерцію.
+  useEffect(() => {
+    if (navMode === 'off' || !selectedRoute || isDeadReckoning) return undefined;
+    const timer = window.setInterval(() => {
+      if (isDeadReckoningRef.current || navModeRef.current === 'off') return;
+      const lastValid = lastValidGpsAtRef.current;
+      if (lastValid === 0) {
+        lastValidGpsAtRef.current = Date.now();
+        return;
+      }
+      if (Date.now() - lastValid > GPS_LOSS_TIMEOUT_MS) {
+        enterDeadReckoning({ initialProgressKm: lastValidGpsProgressKmRef.current });
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [navMode, selectedRoute, isDeadReckoning, enterDeadReckoning]);
+
+  // Акселерометр у режимі без GPS: гальмування знижує швидкість, розгін повертає до крейсерської.
+  useEffect(() => {
+    if (!isDeadReckoning || navMode === 'off') return undefined;
+    if (typeof window === 'undefined' || !('DeviceMotionEvent' in window)) {
+      return undefined;
+    }
+    const handleMotion = (event: DeviceMotionEvent) => {
+      const next = applyDeviceMotionToSpeedKmh(
+        virtualSpeedRef.current,
+        drCruiseSpeedRef.current,
+        event,
+      );
+      if (next === virtualSpeedRef.current) return;
+      virtualSpeedRef.current = next;
+      if (next !== lastMotionSpeedShownRef.current) {
+        lastMotionSpeedShownRef.current = next;
+        setVirtualSpeedKmh(next);
+      }
+    };
+    window.addEventListener('devicemotion', handleMotion);
+    return () => window.removeEventListener('devicemotion', handleMotion);
+  }, [isDeadReckoning, navMode]);
+
+  // Wake Lock: екран не гас, поки водій у режимі слідкування / навігатора / без GPS.
+  const trackingActive = (gpsActive || isDeadReckoning) && navMode !== 'off';
   useEffect(() => {
     if (!trackingActive) return undefined;
 
@@ -2631,7 +3003,13 @@ export default function MapCanvas({
       updateBridgeMarkerVisibility();
 
       // Користувач сам потягнув карту — вимикаємо автослідкування, маркер авто лишається на місці.
+      // В інерційному режимі дозволяємо підтягнути карту до орієнтира для кнопки «📍 Я тут».
       map.on('dragstart', () => {
+        if (isDeadReckoningRef.current) {
+          drMapDetachedRef.current = true;
+          setDrMapDetached(true);
+          return;
+        }
         if (navModeRef.current !== 'off') {
           navModeRef.current = 'off';
           setNavMode('off');
@@ -2722,13 +3100,30 @@ export default function MapCanvas({
         notifyMapCenter();
 
         // Якщо GPS-фіксація вже прийшла до завантаження карти — одразу малюємо авто.
-        const initialFix = gpsFixRef.current;
-        if (initialFix) {
-          const initialRoute =
-            current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
-          const initialProgress = initialRoute
+        const initialRoute =
+          current.routes.find((route) => route.id === current.selectedRouteId) ?? null;
+        let initialFix = gpsFixRef.current;
+        let initialProgress =
+          initialRoute && initialFix
             ? computeRouteProgress(initialRoute, initialFix)
             : null;
+        if (isDeadReckoningRef.current && initialRoute) {
+          const drInitialProgress = buildDeadReckoningProgress(
+            initialRoute,
+            drProgressRef.current,
+          );
+          const drInitialFix = buildDeadReckoningFix(
+            initialRoute,
+            drProgressRef.current,
+            virtualSpeedRef.current,
+            15,
+          );
+          if (drInitialProgress && drInitialFix) {
+            initialFix = drInitialFix;
+            initialProgress = drInitialProgress;
+          }
+        }
+        if (initialFix) {
           const displayPosition = getDriverDisplayPosition(initialProgress, initialFix);
           const heading = resolveDriverHeading(initialFix, initialProgress);
           driverAnimRef.current.displayed = displayPosition;
@@ -3367,18 +3762,22 @@ export default function MapCanvas({
     fitMapToRoadRef(map, refSegments);
   }, [focusRef, roads]);
 
-  // Рух маркера водія, прив'язка до маршруту та ведення карти (слідкування / навігатор).
+  // Рух маркера водія, прив'язка до маршруту та ведення карти (слідкування / навігатор / без GPS).
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !layersReadyRef.current || !gpsFix) return;
+    if (!map || !layersReadyRef.current || !displayFix) return;
 
-    const displayPosition = getDriverDisplayPosition(navProgress, gpsFix);
+    const displayPosition = getDriverDisplayPosition(navProgress, displayFix);
     const heading = resolveDriverHeading(
-      gpsFix,
+      displayFix,
       navProgress,
       driverAnimRef.current.heading,
     );
-    animateDriverMarker(map, driverAnimRef, displayPosition, heading, gpsFix.accuracy);
+    animateDriverMarker(map, driverAnimRef, displayPosition, heading, displayFix.accuracy);
+
+    // В інерційному режимі водій може перетягнути карту до знайомого орієнтира,
+    // тому автоцентрування вимикаємо, доки він не натисне «📍 Я тут».
+    if (isDeadReckoning && drMapDetachedRef.current) return;
 
     if (navMode === 'follow') {
       map.easeTo({
@@ -3396,7 +3795,7 @@ export default function MapCanvas({
         essential: true,
       });
     }
-  }, [gpsFix, navProgress, navMode]);
+  }, [displayFix, navProgress, navMode, isDeadReckoning, drMapDetached]);
 
   // Підганяємо камеру під новий обраний маршрут. Перерахування метрик
   // (наприклад, після нового відгуку) не повинно рухати карту.
@@ -3408,20 +3807,22 @@ export default function MapCanvas({
     if (selected) fitMapToRoute(map, selected);
   }, [selectedRouteId]);
 
-  const isTracking = gpsActive && navMode !== 'off';
+  const isTracking = (gpsActive || isDeadReckoning) && navMode !== 'off';
   const locationButtonLabel =
     navMode === 'course_up'
       ? 'Навігатор'
       : navMode === 'follow'
         ? 'Слідкування'
         : 'Моє місцезнаходження';
-  const locationButtonAriaLabel = !gpsActive
-    ? 'Моє місцезнаходження: показати позицію на карті'
-    : navMode === 'off'
-      ? 'Моє місцезнаходження: увімкнути слідкування'
-      : navMode === 'follow'
-        ? 'Слідкування за місцезнаходженням: увімкнути режим навігатора'
-        : 'Режим навігатора: вимкнути слідкування';
+  const locationButtonAriaLabel = isDeadReckoning
+    ? 'Режим без GPS: увімкнути звичайний GPS'
+    : !gpsActive
+      ? 'Моє місцезнаходження: показати позицію на карті'
+      : navMode === 'off'
+        ? 'Моє місцезнаходження: увімкнути слідкування'
+        : navMode === 'follow'
+          ? 'Слідкування за місцезнаходженням: увімкнути режим навігатора'
+          : 'Режим навігатора: вимкнути слідкування';
 
   return (
     <div className="absolute inset-0">
@@ -3463,6 +3864,64 @@ export default function MapCanvas({
             </button>
           </div>
         )}
+
+        {!paintActive && isDeadReckoning && selectedRoute && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="vialy-dr-banner pointer-events-auto flex w-full max-w-[min(94vw,640px)] flex-col gap-2 rounded-2xl border border-amber-300 bg-white/95 px-3 py-2.5 text-slate-900 shadow-[0_18px_45px_-15px_rgba(15,23,42,0.45)] backdrop-blur-md"
+          >
+            <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-xs font-extrabold leading-snug sm:text-sm">
+              <span>📡 Навігація без GPS (по маршруту)</span>
+              <span className="whitespace-nowrap text-amber-700">
+                • ~{virtualSpeedKmh} км/год
+              </span>
+              {drPaused && (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                  ⏸️ пауза
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <button
+                type="button"
+                onClick={handleToggleDeadReckoningPause}
+                aria-label={drPaused ? 'Продовжити рух по маршруту' : 'Зупинити рух по маршруту'}
+                title={drPaused ? 'Продовжити рух' : 'Я стою — пауза'}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-2 text-sm font-extrabold text-amber-900 transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.98]"
+              >
+                {drPaused ? '▶️ Їду' : '⏸️ Стою'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAdjustDeadReckoningSpeed(-DEAD_RECKONING_SPEED_STEP_KMH)}
+                aria-label={`Зменшити швидкість на ${DEAD_RECKONING_SPEED_STEP_KMH} км/год`}
+                title="Зменшити швидкість"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-sm font-extrabold text-slate-800 transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.98]"
+              >
+                -{DEAD_RECKONING_SPEED_STEP_KMH} км/год
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAdjustDeadReckoningSpeed(DEAD_RECKONING_SPEED_STEP_KMH)}
+                aria-label={`Збільшити швидкість на ${DEAD_RECKONING_SPEED_STEP_KMH} км/год`}
+                title="Збільшити швидкість"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-sm font-extrabold text-slate-800 transition hover:border-amber-300 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.98]"
+              >
+                +{DEAD_RECKONING_SPEED_STEP_KMH} км/год
+              </button>
+              <button
+                type="button"
+                onClick={handleImHereOnRoute}
+                aria-label="Я тут — притягнути стрілку до найближчої точки маршруту від центру екрана"
+                title="Я тут — синхронізувати позицію з центром карти"
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-2 text-sm font-extrabold text-sky-800 transition hover:border-sky-300 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 active:scale-[0.98]"
+              >
+                📍 Я тут
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {!paintActive && (
@@ -3482,15 +3941,25 @@ export default function MapCanvas({
             aria-live="polite"
             className="vialy-nav-progress pointer-events-auto flex max-w-[260px] flex-col items-end gap-0.5 rounded-2xl border border-blue-200/80 bg-white/95 px-3.5 py-2 text-right text-xs font-bold text-slate-800 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.35)] backdrop-blur-md"
           >
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-blue-600">
-              <span aria-hidden="true">{navMode === 'course_up' ? '🧭' : '🎯'}</span>
-              {navMode === 'course_up' ? 'Режим навігатора' : 'Слідкування'}
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${
+                isDeadReckoning ? 'text-amber-700' : 'text-blue-600'
+              }`}
+            >
+              <span aria-hidden="true">
+                {isDeadReckoning ? '📡' : navMode === 'course_up' ? '🧭' : '🎯'}
+              </span>
+              {isDeadReckoning
+                ? 'Без GPS (інерція)'
+                : navMode === 'course_up'
+                  ? 'Режим навігатора'
+                  : 'Слідкування'}
             </span>
             <span>{formatNavRemaining(navProgress.remainingKm, navProgress.remainingMinutes)}</span>
           </div>
         )}
 
-        {isTracking && !gpsFix && !gpsError && (
+        {isTracking && !displayFix && !gpsError && !isDeadReckoning && (
           <div
             role="status"
             aria-live="polite"
@@ -3498,6 +3967,21 @@ export default function MapCanvas({
           >
             Визначаємо місцезнаходження…
           </div>
+        )}
+
+        {selectedRoute && !isDeadReckoning && (
+          <button
+            type="button"
+            onClick={handleStartDeadReckoning}
+            aria-label="Їхати без GPS (інерційна навігація по маршруту)"
+            title="Їхати без GPS (інерційна навігація по маршруту)"
+            className="vialy-dr-start-button pointer-events-auto inline-flex h-11 items-center gap-2 rounded-full border border-amber-300 bg-white/95 px-3.5 text-xs font-bold text-amber-900 shadow-[0_12px_30px_-10px_rgba(15,23,42,0.45)] backdrop-blur-md transition hover:border-amber-400 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <span aria-hidden="true" className="text-base leading-none">
+              🧭
+            </span>
+            <span>Їхати без GPS</span>
+          </button>
         )}
 
         <button
