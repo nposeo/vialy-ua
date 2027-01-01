@@ -13,7 +13,7 @@
  * застосунок має сам показати українське повідомлення про помилку, коли мережі немає.
  */
 
-const VERSION = 'v9';
+const VERSION = 'v10';
 const STATIC_CACHE = `vialy-static-${VERSION}`;
 const TILES_CACHE = 'map-tiles-cache';
 
@@ -25,8 +25,9 @@ const PRECACHE_URLS = [
   '/roads.geojson',
   '/cameras.geojson',
   '/manifest.webmanifest',
+  '/logo.png',
+  '/logo-full.png',
   '/icons/icon-192x192.png',
-  '/icons/icon-512x512.png',
   '/maplibre-gl-worker.mjs',
 ];
 

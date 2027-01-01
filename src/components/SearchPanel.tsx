@@ -26,7 +26,6 @@ import {
   MousePointerClick,
   RefreshCw,
   RotateCcw,
-  Route as RouteIcon,
   Ruler,
   Search,
   Star,
@@ -831,12 +830,11 @@ export default function SearchPanel({
         className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:right-auto md:top-5 md:w-[400px]"
       >
         <div className="vialy-search-panel--compact flex items-center gap-2 rounded-2xl border border-slate-200/80 bg-white/95 p-2 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl transition-shadow duration-200">
-          <div
-            aria-hidden="true"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-500/25"
-          >
-            <RouteIcon className="h-4 w-4" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="Vialy UA"
+            className="w-9 h-9 object-contain shrink-0"
+          />
           <button
             type="button"
             onClick={() => handleExpand(true)}
@@ -922,9 +920,11 @@ export default function SearchPanel({
       <div className="vialy-search-panel max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl md:max-h-[calc(100dvh-2.5rem)]">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-500/25">
-              <RouteIcon className="h-5 w-5" aria-hidden="true" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="Vialy UA"
+              className="w-9 h-9 object-contain shrink-0"
+            />
             <div>
               <h1 className="text-base font-extrabold leading-tight tracking-tight text-slate-900">
                 Vialy <span className="text-blue-600">UA</span>

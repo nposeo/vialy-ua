@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Map, Route as RouteIcon } from 'lucide-react';
+import { Map } from 'lucide-react';
 
 interface SeoHeaderProps {
   active?: 'map' | 'roads';
@@ -14,17 +14,11 @@ export function SeoHeader({ active = 'roads' }: SeoHeaderProps) {
           className="group flex min-w-0 items-center gap-2.5 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
           aria-label="Vialy UA — на головну карту"
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-sky-500 to-blue-600 text-white shadow-lg shadow-sky-500/25 transition group-hover:scale-105">
-            <RouteIcon className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <span className="min-w-0 leading-tight">
-            <span className="block text-sm font-extrabold tracking-tight text-white sm:text-base">
-              Vialy <span className="text-sky-400">UA</span>
-            </span>
-            <span className="hidden text-[11px] font-medium text-slate-400 sm:block">
-              Карта якості доріг України
-            </span>
-          </span>
+          <img
+            src="/logo-full.png"
+            alt="Vialy UA"
+            className="h-8 w-auto shrink-0 transition group-hover:scale-105"
+          />
         </Link>
 
         <nav aria-label="Основна навігація" className="flex items-center gap-1.5 sm:gap-2">
