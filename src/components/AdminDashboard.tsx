@@ -16,11 +16,13 @@ import {
   sortChatForModeration,
   sortReportsForModeration,
   type AdminChatMessage,
+  type AdminDriverUser,
   type AdminEvent,
   type AdminReport,
   type AdminRoadSegment,
 } from '@/lib/adminModeration';
 import { mapBridgeRow, type BridgeRow } from '@/lib/bridges';
+import { getDriverRank } from '@/services/gamificationService';
 import {
   getPowerQueueKey,
   mapPowerQueueRow,
@@ -57,6 +59,7 @@ type TabId =
   | 'bridges'
   | 'power'
   | 'chat'
+  | 'users'
   | 'settings';
 
 interface AdminData {
@@ -66,6 +69,7 @@ interface AdminData {
   bridges: Bridge[];
   powerQueues: PowerQueue[];
   chatMessages: AdminChatMessage[];
+  users: AdminDriverUser[];
   settings: AppSettings;
 }
 
@@ -189,6 +193,7 @@ export default function AdminDashboard() {
               bridges?: unknown;
               powerQueues?: unknown;
               chatMessages?: unknown;
+              users?: unknown;
               settings?: unknown;
               error?: string;
             }
@@ -229,6 +234,9 @@ export default function AdminDashboard() {
         const chatMessages = Array.isArray(payload.chatMessages)
           ? sortChatForModeration(payload.chatMessages as AdminChatMessage[])
           : [];
+        const users = Array.isArray(payload.users)
+          ? (payload.users as AdminDriverUser[])
+          : [];
         setBridgeDrafts({});
         setPowerDrafts({});
         setSettingsDraft(loadedSettings);
@@ -243,6 +251,7 @@ export default function AdminDashboard() {
             .map((row) => mapPowerQueueRow(row))
             .filter((queue): queue is PowerQueue => queue !== null),
           chatMessages,
+          users,
           settings: loadedSettings,
         });
       } catch {
@@ -637,6 +646,65 @@ export default function AdminDashboard() {
     );
   }
 
+  function handleBanDriver(user: AdminDriverUser) {
+    void performAction(
+      `user-ban:${user.deviceId}`,
+      { action: 'ban_driver', deviceId: user.deviceId },
+      (payload) => {
+        const deviceId = (
+          typeof payload.deviceId === 'string' && payload.deviceId.trim()
+            ? payload.deviceId
+            : user.deviceId
+        ).toLowerCase();
+        setData((previous) => {
+          if (!previous) return previous;
+          return {
+            ...previous,
+            users: previous.users.map((item) =>
+              item.deviceId.toLowerCase() === deviceId ? { ...item, isBanned: true } : item,
+            ),
+            chatMessages: previous.chatMessages.map((item) =>
+              item.deviceId.toLowerCase() === deviceId
+                ? { ...item, isBanned: true, isHidden: true }
+                : item,
+            ),
+          };
+        });
+        setActionMessage(
+          `Користувача «${user.nickname}» заблоковано: чат і повідомлення недоступні.`,
+        );
+      },
+    );
+  }
+
+  function handleDeleteDriver(user: AdminDriverUser) {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `Видалити профіль «${user.nickname}» назавжди? Бали та історія оцінок водія буде втрачено.`,
+      )
+    ) {
+      return;
+    }
+    void performAction(
+      `user-delete:${user.deviceId}`,
+      { action: 'delete_driver', deviceId: user.deviceId },
+      () => {
+        setData((previous) => {
+          if (!previous) return previous;
+          return {
+            ...previous,
+            users: previous.users.filter((item) => item.deviceId !== user.deviceId),
+            chatMessages: previous.chatMessages.map((item) =>
+              item.deviceId === user.deviceId ? { ...item, isHidden: true } : item,
+            ),
+          };
+        });
+        setActionMessage(`Профіль «${user.nickname}» видалено з бази.`);
+      },
+    );
+  }
+
   async function handleSyncBridges() {
     if (syncingBridges || busyKey) return;
     setSyncingBridges(true);
@@ -799,6 +867,7 @@ export default function AdminDashboard() {
     bridges: [],
     powerQueues: [],
     chatMessages: [],
+    users: [],
     settings: DEFAULT_APP_SETTINGS,
   };
   const closedBridgesCount = dashboard.bridges.filter(isBridgeClosed).length;
@@ -834,6 +903,11 @@ export default function AdminDashboard() {
       id: 'chat',
       label: '💬 Чат (Модерація)',
       count: dashboard.chatMessages.length,
+    },
+    {
+      id: 'users',
+      label: '👥 Користувачі',
+      count: dashboard.users.length,
     },
     {
       id: 'settings',
@@ -1978,6 +2052,182 @@ export default function AdminDashboard() {
                           : banning
                             ? 'Блокування…'
                             : 'Забанити спамера'}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      ) : null}
+
+      {activeTab === 'users' ? (
+        <section
+          id="admin-panel-users"
+          role="tabpanel"
+          aria-labelledby="admin-tab-users"
+          className="space-y-4"
+        >
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="flex items-center gap-1.5 text-base font-extrabold text-white">
+              <span aria-hidden="true">👥</span>
+              <span>Користувачі</span>
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              Усі водії з таблиці{' '}
+              <span className="font-mono text-slate-300">driver_profiles</span>, відсортовані
+              за балами. Блокування забороняє повідомлення в чаті, видалення прибирає профіль
+              із бази назавжди.
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Усього водіїв
+                </p>
+                <p className="mt-0.5 text-lg font-extrabold text-white">
+                  {dashboard.users.length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Email
+                </p>
+                <p className="mt-0.5 text-lg font-extrabold text-sky-300">
+                  {dashboard.users.filter((user) => Boolean(user.email)).length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Telegram
+                </p>
+                <p className="mt-0.5 text-lg font-extrabold text-cyan-300">
+                  {dashboard.users.filter((user) => Boolean(user.telegramUsername)).length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Phantom
+                </p>
+                <p className="mt-0.5 text-lg font-extrabold text-violet-300">
+                  {dashboard.users.filter((user) => Boolean(user.phantomWallet)).length}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {dashboard.users.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Користувачів ще немає в базі.
+            </div>
+          ) : (
+            <ul className="grid gap-3 lg:grid-cols-2">
+              {dashboard.users.map((user) => {
+                const banning = busyKey === `user-ban:${user.deviceId}`;
+                const deleting = busyKey === `user-delete:${user.deviceId}`;
+                const rank = getDriverRank(user.reportsCount);
+                const walletShort = user.phantomWallet
+                  ? `${user.phantomWallet.slice(0, 4)}…${user.phantomWallet.slice(-4)}`
+                  : null;
+                const hasLinks = Boolean(
+                  user.email || user.phone || user.telegramUsername || user.phantomWallet,
+                );
+                return (
+                  <li
+                    key={user.deviceId}
+                    className={`rounded-2xl border p-4 ${
+                      user.isBanned
+                        ? 'border-rose-500/40 bg-rose-500/10'
+                        : 'border-slate-800 bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-white">{user.nickname}</p>
+                        <p className="mt-0.5 text-[11px] font-semibold text-amber-300">
+                          {rank.label}
+                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[10px] text-slate-500">
+                          {user.deviceId}
+                        </p>
+                      </div>
+                      {user.isBanned ? (
+                        <span className="shrink-0 rounded-full border border-rose-400/40 bg-rose-600/30 px-2 py-0.5 text-[11px] font-bold text-rose-100">
+                          🔨 заблоковано
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/50 px-2 py-1.5">
+                        <dt className="text-[10px] text-slate-500">Бали</dt>
+                        <dd className="font-extrabold text-sky-300">{user.points}</dd>
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/50 px-2 py-1.5">
+                        <dt className="text-[10px] text-slate-500">Оцінок</dt>
+                        <dd className="font-extrabold text-slate-200">{user.reportsCount}</dd>
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/50 px-2 py-1.5">
+                        <dt className="text-[10px] text-slate-500">Тиждень</dt>
+                        <dd className="font-extrabold text-emerald-300">{user.weeklyPoints}</dd>
+                      </div>
+                    </dl>
+
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {user.email ? (
+                        <span className="max-w-full truncate rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+                          📧 {user.email}
+                        </span>
+                      ) : null}
+                      {user.phone ? (
+                        <span className="rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+                          📱 {user.phone}
+                        </span>
+                      ) : null}
+                      {user.telegramUsername ? (
+                        <span className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-bold text-cyan-200">
+                          Telegram @{user.telegramUsername.replace(/^@/, '')}
+                        </span>
+                      ) : null}
+                      {walletShort ? (
+                        <span
+                          title={user.phantomWallet ?? undefined}
+                          className="rounded-full border border-violet-400/30 bg-violet-500/10 px-2 py-0.5 font-mono text-[11px] font-bold text-violet-200"
+                        >
+                          Phantom {walletShort}
+                        </span>
+                      ) : null}
+                      {!hasLinks ? (
+                        <span className="rounded-full border border-slate-700 bg-slate-950/50 px-2 py-0.5 text-[11px] font-bold text-slate-400">
+                          Анонімний (без прив’язки)
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <p className="mt-2 text-[11px] text-slate-500">
+                      Створено: {formatDateTime(user.createdAt)}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleBanDriver(user)}
+                        disabled={busyKey !== null || user.isBanned}
+                        className="inline-flex h-9 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {user.isBanned
+                          ? 'Заблоковано'
+                          : banning
+                            ? 'Блокування…'
+                            : 'Заблокувати'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDriver(user)}
+                        disabled={busyKey !== null}
+                        className="inline-flex h-9 items-center justify-center rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white transition hover:bg-rose-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {deleting ? 'Видалення…' : 'Видалити'}
                       </button>
                     </div>
                   </li>

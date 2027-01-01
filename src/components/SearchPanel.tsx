@@ -99,6 +99,12 @@ interface SearchPanelProps {
   onShowPoiOnMap: (poi: RoutePoi) => void;
   /** Запускає інерційну навігацію без GPS по обраному маршруту. */
   onStartDeadReckoning?: () => void;
+  /** Актуальна GPS-точка водія для швидкого вибору «🎯 Моє місцезнаходження». */
+  myLocation?: GeocodingResult | null;
+  /** Повертає «Моє місцезнаходження» в поле «Звідки» одним кліком. */
+  onUseMyLocation?: () => void;
+  /** Викликається при фокусі на полі «Звідки»; true — поле вже оброблено (очищено). */
+  onOriginFocus?: () => boolean;
   /** Чи згорнута панель пошуку (контролюється батьківським компонентом). */
   isCollapsed: boolean;
   /** Повідомляє батьківському компоненту про згортання/розгортання панелі. */
@@ -114,6 +120,10 @@ interface AddressFieldProps {
   selected: GeocodingResult | null;
   onQueryChange: (query: string) => void;
   onSelect: (point: GeocodingResult | null) => void;
+  /** Обробка фокусу (напр. миттєве очищення «Моє місцезнаходження»). */
+  onFieldFocus?: () => boolean;
+  /** Швидка дія під полем (для «Звідки» — «🎯 Моє місцезнаходження»). */
+  quickAction?: { label: string; onClick: () => void } | null;
 }
 
 const MIN_QUERY_LENGTH = 3;
@@ -127,6 +137,8 @@ function AddressField({
   selected,
   onQueryChange,
   onSelect,
+  onFieldFocus,
+  quickAction,
 }: AddressFieldProps) {
   const [results, setResults] = useState<GeocodingResult[]>([]);
   const [isOpen, setIsOpen] = useState(false);
@@ -233,6 +245,13 @@ function AddressField({
   }
 
   function handleFocus(): void {
+    if (onFieldFocus?.()) {
+      setResults([]);
+      setIsOpen(false);
+      setIsLoading(false);
+      setActiveIndex(-1);
+      return;
+    }
     const trimmed = query.trim();
     const isSelectedLabel = Boolean(selected && trimmed === selected.label);
     if (trimmed.length < MIN_QUERY_LENGTH || isSelectedLabel) return;
@@ -327,8 +346,26 @@ function AddressField({
         )}
       </div>
 
+      {quickAction && trimmedQuery.length === 0 && (
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            quickAction.onClick();
+            setResults([]);
+            setError(null);
+            setIsOpen(false);
+            setActiveIndex(-1);
+          }}
+          className="mt-1.5 flex w-full items-center gap-2 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/70 px-3 py-2 text-left text-xs font-bold text-emerald-800 transition hover:border-emerald-400 hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+        >
+          <span aria-hidden="true">🎯</span>
+          <span>{quickAction.label}</span>
+        </button>
+      )}
+
       {showDropdown && (
-        <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-50 overflow-visible rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10">
+        <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-50 max-h-[280px] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10">
           {error ? (
             <div role="alert" className="flex items-start gap-2 px-3 py-3 text-xs text-red-600">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -355,7 +392,7 @@ function AddressField({
               id={`${id}-listbox`}
               role="listbox"
               aria-label={`Підказки адрес для поля «${label}»`}
-              className="max-h-[min(42dvh,260px)] overflow-y-auto overscroll-contain rounded-xl p-1"
+              className="rounded-xl p-1"
             >
               {results.map((item, index) => (
                 <li key={`${item.id}-${index}`} role="option" aria-selected={index === activeIndex}>
@@ -365,16 +402,16 @@ function AddressField({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => handleSelect(item)}
                     onMouseEnter={() => setActiveIndex(index)}
-                    className={`flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition ${
+                    className={`flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left transition ${
                       index === activeIndex ? 'bg-blue-50' : 'hover:bg-slate-50'
                     }`}
                   >
                     <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium leading-tight text-slate-900">
+                      <span className="block truncate text-[13px] font-semibold leading-tight text-slate-900">
                         {item.name}
                       </span>
-                      <span className="mt-0.5 block truncate text-xs leading-tight text-slate-500">
+                      <span className="mt-0.5 block truncate text-[11px] leading-tight text-slate-500">
                         {item.details}
                       </span>
                     </span>
@@ -821,6 +858,9 @@ export default function SearchPanel({
   closedBridgesCount = 0,
   onShowPoiOnMap,
   onStartDeadReckoning,
+  myLocation,
+  onUseMyLocation,
+  onOriginFocus,
   isCollapsed,
   onCollapsedChange,
 }: SearchPanelProps) {
@@ -954,7 +994,7 @@ export default function SearchPanel({
       aria-label="Пошук маршруту"
       className="pointer-events-auto absolute left-3 right-3 top-3 z-20 md:left-5 md:right-auto md:top-5 md:w-[400px]"
     >
-      <div className="vialy-search-panel max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl md:max-h-[calc(100dvh-2.5rem)]">
+      <div className="vialy-search-panel overflow-visible rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.28)] backdrop-blur-xl">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <img
@@ -1041,6 +1081,12 @@ export default function SearchPanel({
                 selected={origin}
                 onQueryChange={onOriginQueryChange}
                 onSelect={onOriginChange}
+                onFieldFocus={onOriginFocus}
+                quickAction={
+                  myLocation && onUseMyLocation
+                    ? { label: 'Моє місцезнаходження', onClick: onUseMyLocation }
+                    : null
+                }
               />
               <AddressField
                 id="destination-input"

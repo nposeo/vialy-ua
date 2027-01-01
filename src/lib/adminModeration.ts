@@ -65,6 +65,35 @@ export interface AdminChatMessage {
   isBanned: boolean;
 }
 
+export interface AdminDriverUser {
+  deviceId: string;
+  nickname: string;
+  points: number;
+  weeklyPoints: number;
+  reportsCount: number;
+  helpfulVotes: number;
+  createdAt: string;
+  email: string | null;
+  phone: string | null;
+  telegramUsername: string | null;
+  phantomWallet: string | null;
+  isBanned: boolean;
+}
+
+export interface AdminDriverUserRow {
+  device_id?: unknown;
+  nickname?: unknown;
+  points?: unknown;
+  weekly_points?: unknown;
+  reports_count?: unknown;
+  helpful_votes?: unknown;
+  created_at?: unknown;
+  email?: unknown;
+  phone?: unknown;
+  telegram_username?: unknown;
+  phantom_wallet?: unknown;
+}
+
 export interface AdminRoadSegment {
   id: string;
   ref: string;
@@ -172,6 +201,8 @@ export type ParsedAdminAction =
     }
   | { ok: true; action: 'delete_chat_message'; id: number }
   | { ok: true; action: 'ban_chat_device'; deviceId: string }
+  | { ok: true; action: 'ban_driver'; deviceId: string }
+  | { ok: true; action: 'delete_driver'; deviceId: string }
   | { ok: false; error: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -261,6 +292,38 @@ export function sortReportsForModeration<
 
     return b.id - a.id;
   });
+}
+
+function optionalText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/** Нормалізує рядок driver_profiles для вкладки «Користувачі». */
+export function mapAdminDriverUserRow(
+  row: AdminDriverUserRow | null | undefined,
+  isBanned: boolean,
+): AdminDriverUser | null {
+  if (!row || typeof row !== 'object') return null;
+  const deviceId = normalizeChatDeviceId(row.device_id);
+  if (!deviceId) return null;
+
+  return {
+    deviceId,
+    nickname:
+      typeof row.nickname === 'string' && row.nickname.trim()
+        ? row.nickname.trim()
+        : 'Анонімний водій',
+    points: toNonNegativeInt(row.points),
+    weeklyPoints: toNonNegativeInt(row.weekly_points),
+    reportsCount: toNonNegativeInt(row.reports_count),
+    helpfulVotes: toNonNegativeInt(row.helpful_votes),
+    createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+    email: optionalText(row.email),
+    phone: optionalText(row.phone),
+    telegramUsername: optionalText(row.telegram_username),
+    phantomWallet: optionalText(row.phantom_wallet),
+    isBanned,
+  };
 }
 
 /** Нормалізує рядок chat_messages для адмін-панелі (позивний і ранг із профілю). */
@@ -385,9 +448,17 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
     action !== 'update_settings' &&
     action !== 'update_power_queue' &&
     action !== 'delete_chat_message' &&
-    action !== 'ban_chat_device'
+    action !== 'ban_chat_device' &&
+    action !== 'ban_driver' &&
+    action !== 'delete_driver'
   ) {
     return { ok: false, error: 'Невідома дія адмін-панелі.' };
+  }
+
+  if (action === 'ban_driver' || action === 'delete_driver') {
+    const deviceId = normalizeChatDeviceId(payload.deviceId ?? payload.device_id);
+    if (!deviceId) return { ok: false, error: 'Некоректний ідентифікатор пристрою.' };
+    return { ok: true, action, deviceId };
   }
 
   if (action === 'delete_chat_message') {

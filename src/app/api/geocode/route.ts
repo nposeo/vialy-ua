@@ -5,6 +5,74 @@ const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 const USER_AGENT = 'VialyUA-App/1.0';
 const MIN_QUERY_LENGTH = 3;
 const MAX_RESULTS = 8;
+/** Скільки кандидатів беремо з Photon/Nominatim перед сортуванням за релевантністю. */
+const CANDIDATE_LIMIT = 20;
+
+/** Обласні центри та найбільші міста України — завжди вище за однойменні села. */
+const MAJOR_CITY_NAMES = new Set([
+  'київ',
+  'харків',
+  'дніпро',
+  'одеса',
+  'донецьк',
+  'запоріжжя',
+  'львів',
+  'кривий ріг',
+  'миколаїв',
+  'маріуполь',
+  'луцьк',
+  'вінниця',
+  'макіївка',
+  'севастополь',
+  'сімферополь',
+  'херсон',
+  'полтава',
+  'чернігів',
+  'черкаси',
+  'житомир',
+  'суми',
+  'хмельницький',
+  'чернівці',
+  'рівне',
+  "кам'янське",
+  'кропивницький',
+  'івано-франківськ',
+  'кременчук',
+  'тернопіль',
+  'ужгород',
+  'біла церква',
+  'краматорськ',
+  'мелітополь',
+  'керч',
+  'нікополь',
+  'бердянськ',
+  "слов'янськ",
+]);
+
+const PLACE_KIND_SCORES: Record<string, number> = {
+  city: 100,
+  town: 85,
+  municipality: 75,
+  administrative: 45,
+  county: 35,
+  state: 30,
+  province: 30,
+  region: 30,
+  locality: 40,
+  village: 20,
+  hamlet: 10,
+  isolated_dwelling: 5,
+  neighbourhood: 16,
+  suburb: 18,
+  quarter: 18,
+  residential: 20,
+  street: 22,
+  road: 22,
+  pedestrian: 22,
+  house: 24,
+  building: 24,
+  address: 24,
+};
 /** Зміщення пошуку до центру України, щоб Photon віддавав релевантні місцеві результати. */
 const UKRAINE_BIAS_LAT = '48.37';
 const UKRAINE_BIAS_LON = '31.16';
@@ -28,6 +96,8 @@ interface PhotonProperties {
   country?: string;
   countrycode?: string;
   type?: string;
+  osm_key?: string;
+  osm_value?: string;
 }
 
 interface PhotonFeature {
@@ -48,6 +118,7 @@ interface NominatimAddress {
   state?: string;
   region?: string;
   country?: string;
+  road?: string;
 }
 
 interface NominatimItem {
@@ -56,7 +127,78 @@ interface NominatimItem {
   lon?: string;
   name?: string;
   display_name?: string;
+  type?: string;
+  class?: string;
   address?: NominatimAddress;
+}
+
+interface ScoredResult {
+  result: GeocodingResult;
+  score: number;
+  order: number;
+}
+
+function normalizeName(value: string | undefined): string {
+  return (value ?? '').trim().toLocaleLowerCase('uk-UA');
+}
+
+function getKindScore(kind: string | undefined): number {
+  const normalized = (kind ?? '').trim().toLowerCase();
+  if (!normalized) return 25;
+  return PLACE_KIND_SCORES[normalized] ?? 25;
+}
+
+/** Рахує релевантність: великі міста й точні збіги назви — у пріоритеті. */
+function scoreCandidate(
+  query: string,
+  name: string | undefined,
+  kind: string | undefined,
+  hasStreet: boolean,
+): number {
+  const normalizedQuery = normalizeName(query);
+  const normalizedName = normalizeName(name);
+  const kindNormalized = (kind ?? '').trim().toLowerCase();
+
+  let score = getKindScore(kind) * 10;
+
+  if (normalizedName) {
+    if (normalizedName === normalizedQuery) {
+      score += 400;
+    } else if (normalizedName.startsWith(normalizedQuery)) {
+      score += 250;
+    } else if (normalizedName.includes(normalizedQuery)) {
+      score += 100;
+    }
+  }
+
+  if (MAJOR_CITY_NAMES.has(normalizedQuery) && normalizedName === normalizedQuery) {
+    score += 300;
+  }
+  if (
+    MAJOR_CITY_NAMES.has(normalizedName) &&
+    (kindNormalized === 'city' || kindNormalized === 'town' || !kindNormalized)
+  ) {
+    score += 120;
+  }
+
+  if (kindNormalized === 'village' || kindNormalized === 'hamlet') {
+    score -= 40;
+  }
+  if (hasStreet) {
+    score += 15;
+  }
+
+  return score;
+}
+
+function sortScored(items: ScoredResult[]): GeocodingResult[] {
+  return [...items]
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.order - b.order;
+    })
+    .slice(0, MAX_RESULTS)
+    .map((item) => item.result);
 }
 
 function uniqueNonEmpty(parts: Array<string | undefined>): string[] {
@@ -134,18 +276,15 @@ function mapNominatimItem(item: NominatimItem, index: number): GeocodingResult |
   };
 }
 
-function dedupe(results: Array<GeocodingResult | null>): GeocodingResult[] {
+function dedupeScored(items: ScoredResult[]): ScoredResult[] {
   const seen = new Set<string>();
-  const unique: GeocodingResult[] = [];
-
-  for (const mapped of results) {
-    if (!mapped) continue;
-    const key = `${mapped.label}@${mapped.lat.toFixed(4)},${mapped.lng.toFixed(4)}`;
+  const unique: ScoredResult[] = [];
+  for (const item of items) {
+    const key = `${item.result.label}@${item.result.lat.toFixed(4)},${item.result.lng.toFixed(4)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    unique.push(mapped);
+    unique.push(item);
   }
-
   return unique;
 }
 
@@ -154,7 +293,7 @@ async function fetchPhoton(query: string): Promise<GeocodingResult[]> {
     q: query,
     lat: UKRAINE_BIAS_LAT,
     lon: UKRAINE_BIAS_LON,
-    limit: String(MAX_RESULTS),
+    limit: String(CANDIDATE_LIMIT),
   });
 
   const response = await fetch(`${PHOTON_ENDPOINT}?${params.toString()}`, {
@@ -176,7 +315,21 @@ async function fetchPhoton(query: string): Promise<GeocodingResult[]> {
     throw new Error('Некоректна відповідь Photon');
   }
 
-  return dedupe(data.features.map((feature, index) => mapPhotonFeature(feature, index)));
+  const scored: ScoredResult[] = [];
+  data.features.forEach((feature, index) => {
+    const result = mapPhotonFeature(feature, index);
+    if (!result) return;
+    const props = feature.properties ?? {};
+    const streetLine = [props.street, props.housenumber].filter(Boolean).join(' ');
+    const name = props.name || streetLine || props.city;
+    const kind = props.type || props.osm_value || (props.street ? 'street' : undefined);
+    scored.push({
+      result,
+      score: scoreCandidate(query, name, kind, Boolean(props.street)),
+      order: index,
+    });
+  });
+  return sortScored(dedupeScored(scored));
 }
 
 async function fetchNominatim(query: string): Promise<GeocodingResult[]> {
@@ -184,7 +337,7 @@ async function fetchNominatim(query: string): Promise<GeocodingResult[]> {
     q: query,
     format: 'json',
     countrycodes: 'ua',
-    limit: String(MAX_RESULTS),
+    limit: String(CANDIDATE_LIMIT),
     'accept-language': 'uk',
     addressdetails: '1',
   });
@@ -208,7 +361,26 @@ async function fetchNominatim(query: string): Promise<GeocodingResult[]> {
     throw new Error('Некоректна відповідь Nominatim');
   }
 
-  return dedupe((data as NominatimItem[]).map((item, index) => mapNominatimItem(item, index)));
+  const scored: ScoredResult[] = [];
+  (data as NominatimItem[]).forEach((item, index) => {
+    const result = mapNominatimItem(item, index);
+    if (!result) return;
+    const address = item.address ?? {};
+    const displayParts = (item.display_name ?? '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const name = item.name || displayParts[0] || address.city || address.town || address.village;
+    const kind =
+      item.type ||
+      (address.city ? 'city' : address.town ? 'town' : address.village ? 'village' : undefined);
+    scored.push({
+      result,
+      score: scoreCandidate(query, name, kind, Boolean(address.road)),
+      order: index,
+    });
+  });
+  return sortScored(dedupeScored(scored));
 }
 
 export async function GET(request: Request): Promise<Response> {

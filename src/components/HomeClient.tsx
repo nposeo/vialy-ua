@@ -261,6 +261,9 @@ export default function HomeClient() {
   // Останні GPS-координати водія («Моє місцезнаходження») з MapCanvas (етап 14).
   const [driverLocation, setDriverLocation] = useState<MapPoint | null>(null);
   const driverLocationRef = useRef<MapPoint | null>(null);
+  // Чи користувач уже редагував поле «Звідки» — після цього GPS не підставляє
+  // «Моє місцезнаходження» повторно.
+  const hasUserEditedOriginRef = useRef(false);
 
   const [mode, setMode] = useState<RouteMode>('fast');
   const [routes, setRoutes] = useState<RouteAlternative[]>([]);
@@ -428,13 +431,15 @@ export default function HomeClient() {
     const next = { lng: fix.lon, lat: fix.lat };
     driverLocationRef.current = next;
     setDriverLocation(next);
-    // Поки користувач не обрав інший пункт відправлення, показуємо
-    // «Моє місцезнаходження» в полі «Звідки».
-    setOriginQuery((previous) => {
-      const trimmed = previous.trim();
-      if (trimmed === '' || trimmed === MY_LOCATION_LABEL) return MY_LOCATION_LABEL;
-      return previous;
-    });
+    // «Моє місцезнаходження» підставляється в поле «Звідки» лише один раз,
+    // поки користувач сам не почав редагувати поле.
+    if (!hasUserEditedOriginRef.current) {
+      setOriginQuery((previous) => {
+        const trimmed = previous.trim();
+        if (trimmed === '' || trimmed === MY_LOCATION_LABEL) return MY_LOCATION_LABEL;
+        return previous;
+      });
+    }
   }, []);
 
   const roadsRef = useRef<RoadsData | null>(null);
@@ -941,9 +946,34 @@ export default function HomeClient() {
     [clearRouteState],
   );
 
+  const handleOriginQueryChange = useCallback((value: string) => {
+    hasUserEditedOriginRef.current = true;
+    setOriginQuery(value);
+  }, []);
+
+  // Фокус на «Звідки»: якщо там ще стоїть «Моє місцезнаходження», миттєво
+  // очищаємо поле, щоб користувач не друкував усередині підставленого тексту.
+  const handleOriginFocus = useCallback((): boolean => {
+    if (originQuery.trim() !== MY_LOCATION_LABEL) return false;
+    hasUserEditedOriginRef.current = true;
+    setOriginQuery('');
+    if (origin && origin.label === MY_LOCATION_LABEL) {
+      setOrigin(null);
+    }
+    return true;
+  }, [origin, originQuery]);
+
+  const handleUseMyLocation = useCallback(() => {
+    hasUserEditedOriginRef.current = true;
+    setOrigin(null);
+    setOriginQuery(driverLocationRef.current ? MY_LOCATION_LABEL : '');
+    clearRouteState();
+  }, [clearRouteState]);
+
   const handleSwap = useCallback(() => {
     const nextOrigin = destination;
     const nextDestination = effectiveOrigin;
+    hasUserEditedOriginRef.current = true;
     setOriginQuery(destinationQuery || nextOrigin?.label || '');
     setDestinationQuery(originQuery || nextDestination?.label || '');
     setOrigin(nextOrigin);
@@ -953,6 +983,7 @@ export default function HomeClient() {
   const handleResetRoute = useCallback(() => {
     setOrigin(null);
     setDestination(null);
+    hasUserEditedOriginRef.current = false;
     setOriginQuery(driverLocationRef.current ? MY_LOCATION_LABEL : '');
     setDestinationQuery('');
     setRetryToken(0);
@@ -1417,7 +1448,7 @@ export default function HomeClient() {
         destination={destination}
         originQuery={originQuery}
         destinationQuery={destinationQuery}
-        onOriginQueryChange={setOriginQuery}
+        onOriginQueryChange={handleOriginQueryChange}
         onDestinationQueryChange={setDestinationQuery}
         onOriginChange={handleOriginChange}
         onDestinationChange={handleDestinationChange}
@@ -1440,6 +1471,9 @@ export default function HomeClient() {
         closedBridgesCount={closedBridgesCount}
         onShowPoiOnMap={handleShowPoiOnMap}
         onStartDeadReckoning={handleStartDeadReckoningFromPanel}
+        myLocation={myLocation}
+        onUseMyLocation={handleUseMyLocation}
+        onOriginFocus={handleOriginFocus}
         isCollapsed={searchPanelCollapsed}
         onCollapsedChange={setSearchPanelCollapsed}
       />

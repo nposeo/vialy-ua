@@ -13,12 +13,15 @@ import {
   buildRoadSegmentCatalog,
   filterActiveEvents,
   mapAdminChatMessageRow,
+  mapAdminDriverUserRow,
   mapAdminEventRow,
   mapAdminReportRow,
   parseAdminActionPayload,
   sortChatForModeration,
   sortReportsForModeration,
   type AdminChatMessage,
+  type AdminDriverUser,
+  type AdminDriverUserRow,
   type AdminEvent,
   type AdminEventRow,
   type AdminReport,
@@ -136,6 +139,7 @@ export async function GET(request: NextRequest) {
       powerQueuesResult,
       chatMessagesResult,
       chatBansResult,
+      usersResult,
     ] = await Promise.all([
       admin
         .from('road_reports')
@@ -151,6 +155,7 @@ export async function GET(request: NextRequest) {
       admin.from('power_queues').select('*').order('city').order('queue'),
       admin.from('chat_messages').select('*').order('created_at', { ascending: false }).limit(100),
       admin.from('chat_bans').select('device_id, created_at'),
+      admin.from('driver_profiles').select('*').order('points', { ascending: false }).limit(1000),
     ]);
 
     if (reportsResult.error) throw reportsResult.error;
@@ -285,8 +290,25 @@ export async function GET(request: NextRequest) {
         .filter((message): message is AdminChatMessage => message !== null),
     );
 
+    let userRows: AdminDriverUserRow[] = [];
+    if (usersResult.error) {
+      const code = (usersResult.error as { code?: string }).code;
+      if (code !== '42P01' && code !== 'PGRST205') {
+        throw usersResult.error;
+      }
+    } else {
+      userRows = (usersResult.data ?? []) as AdminDriverUserRow[];
+    }
+
+    const users = userRows
+      .map((row) => {
+        const deviceId = typeof row.device_id === 'string' ? row.device_id.trim().toLowerCase() : '';
+        return mapAdminDriverUserRow(row, bannedDevices.has(deviceId));
+      })
+      .filter((user): user is AdminDriverUser => user !== null);
+
     return NextResponse.json(
-      { reports, events, roads, bridges, settings, powerQueues, chatMessages },
+      { reports, events, roads, bridges, settings, powerQueues, chatMessages, users },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
@@ -504,7 +526,46 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (parsed.action === 'ban_chat_device') {
+    if (parsed.action === 'delete_driver') {
+      const { data: existing, error: findError } = await admin
+        .from('driver_profiles')
+        .select('device_id')
+        .eq('device_id', parsed.deviceId)
+        .maybeSingle();
+      if (findError) throw findError;
+      if (!existing) {
+        return jsonError('Користувача не знайдено.', 404);
+      }
+
+      const { error: deleteError } = await admin
+        .from('driver_profiles')
+        .delete()
+        .eq('device_id', parsed.deviceId);
+      if (deleteError) throw deleteError;
+
+      // Прибираємо можливий бан і приховуємо повідомлення чату видаленого водія.
+      const { error: unbanError } = await admin
+        .from('chat_bans')
+        .delete()
+        .eq('device_id', parsed.deviceId);
+      if (unbanError && !isMissingChatTable(unbanError)) {
+        console.error('Не вдалося прибрати бан користувача:', unbanError.message);
+      }
+      const { error: hideError } = await admin
+        .from('chat_messages')
+        .update({ is_hidden: true })
+        .eq('device_id', parsed.deviceId);
+      if (hideError && !isMissingChatTable(hideError)) {
+        console.error('Не вдалося приховати повідомлення користувача:', hideError.message);
+      }
+
+      return NextResponse.json(
+        { ok: true, action: 'delete_driver', deviceId: parsed.deviceId },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'ban_chat_device' || parsed.action === 'ban_driver') {
       const { error: banError } = await admin.from('chat_bans').upsert(
         {
           device_id: parsed.deviceId,
@@ -539,7 +600,7 @@ export async function POST(request: NextRequest) {
       }
 
       return NextResponse.json(
-        { ok: true, action: 'ban_chat_device', deviceId: parsed.deviceId },
+        { ok: true, action: parsed.action, deviceId: parsed.deviceId },
         { headers: NO_STORE_HEADERS },
       );
     }
