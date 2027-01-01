@@ -47,12 +47,12 @@ comment on column public.power_queues.schedule_text is
 
 -- Початкові дані: 5 міст × 12 черг. Повторний запуск не перезаписує зміни адміністратора.
 insert into public.power_queues (city, queue, has_power, schedule_text, updated_at)
-select city, queue, true, null, now()
-from unnest(array['dnipro', 'kyiv', 'zaporizhzhia', 'kharkiv', 'ivano-frankivsk']) as city
+select c.city, q.queue, true, null, now()
+from unnest(array['dnipro', 'kyiv', 'zaporizhzhia', 'kharkiv', 'ivano-frankivsk']) as c(city)
 cross join unnest(array[
   '1.1', '1.2', '2.1', '2.2', '3.1', '3.2',
   '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'
-]) as queue
+]) as q(queue)
 on conflict (city, queue) do nothing;
 
 notify pgrst, 'reload schema';
