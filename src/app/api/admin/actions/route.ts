@@ -12,10 +12,13 @@ import {
   aggregateReportRatings,
   buildRoadSegmentCatalog,
   filterActiveEvents,
+  mapAdminChatMessageRow,
   mapAdminEventRow,
   mapAdminReportRow,
   parseAdminActionPayload,
+  sortChatForModeration,
   sortReportsForModeration,
+  type AdminChatMessage,
   type AdminEvent,
   type AdminEventRow,
   type AdminReport,
@@ -24,6 +27,11 @@ import {
   type RoadLookup,
   type RoadRatingOverride,
 } from '@/lib/adminModeration';
+import {
+  isMissingChatTable,
+  type ChatMessageRow,
+  type ChatProfileRow,
+} from '@/lib/chat';
 import {
   APP_SETTING_KEYS,
   DEFAULT_APP_SETTINGS,
@@ -126,6 +134,8 @@ export async function GET(request: NextRequest) {
       bridgesResult,
       settingsResult,
       powerQueuesResult,
+      chatMessagesResult,
+      chatBansResult,
     ] = await Promise.all([
       admin
         .from('road_reports')
@@ -139,6 +149,8 @@ export async function GET(request: NextRequest) {
       admin.from('bridges').select('*').order('city').order('name'),
       admin.from('app_settings').select('key, value'),
       admin.from('power_queues').select('*').order('city').order('queue'),
+      admin.from('chat_messages').select('*').order('created_at', { ascending: false }).limit(100),
+      admin.from('chat_bans').select('device_id, created_at'),
     ]);
 
     if (reportsResult.error) throw reportsResult.error;
@@ -216,8 +228,65 @@ export async function GET(request: NextRequest) {
 
     const roads = buildRoadSegmentCatalog(geo.features, ratingOverrides);
 
+    let chatMessageRows: ChatMessageRow[] = [];
+    if (chatMessagesResult.error) {
+      if (!isMissingChatTable(chatMessagesResult.error)) {
+        throw chatMessagesResult.error;
+      }
+    } else {
+      chatMessageRows = (chatMessagesResult.data ?? []) as ChatMessageRow[];
+    }
+
+    const bannedDevices = new Set<string>();
+    if (chatBansResult.error) {
+      if (!isMissingChatTable(chatBansResult.error)) {
+        throw chatBansResult.error;
+      }
+    } else {
+      for (const row of (chatBansResult.data ?? []) as Array<{ device_id?: unknown }>) {
+        if (typeof row.device_id === 'string' && row.device_id.trim()) {
+          bannedDevices.add(row.device_id.trim().toLowerCase());
+        }
+      }
+    }
+
+    const chatDeviceIds = Array.from(
+      new Set(
+        chatMessageRows
+          .map((row) => (typeof row.device_id === 'string' ? row.device_id.trim() : ''))
+          .filter(Boolean),
+      ),
+    );
+    const chatProfiles = new Map<string, ChatProfileRow>();
+    if (chatDeviceIds.length > 0) {
+      const { data: profileRows, error: profileError } = await admin
+        .from('driver_profiles')
+        .select('device_id, nickname, reports_count')
+        .in('device_id', chatDeviceIds);
+      if (!profileError) {
+        for (const row of (profileRows ?? []) as ChatProfileRow[]) {
+          if (typeof row.device_id === 'string' && row.device_id.trim()) {
+            chatProfiles.set(row.device_id.trim(), row);
+          }
+        }
+      }
+    }
+
+    const chatMessages = sortChatForModeration(
+      chatMessageRows
+        .map((row) => {
+          const deviceId = typeof row.device_id === 'string' ? row.device_id.trim() : '';
+          return mapAdminChatMessageRow(
+            row,
+            chatProfiles.get(deviceId),
+            bannedDevices.has(deviceId.toLowerCase()),
+          );
+        })
+        .filter((message): message is AdminChatMessage => message !== null),
+    );
+
     return NextResponse.json(
-      { reports, events, roads, bridges, settings, powerQueues },
+      { reports, events, roads, bridges, settings, powerQueues, chatMessages },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
@@ -400,6 +469,77 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json(
         { ok: true, action: 'update_bridge', bridge },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'delete_chat_message') {
+      const { data: existing, error: findError } = await admin
+        .from('chat_messages')
+        .select('id')
+        .eq('id', parsed.id)
+        .maybeSingle();
+      if (findError) {
+        if (isMissingChatTable(findError)) {
+          return jsonError(
+            'Таблиця чату ще не створена. Застосуйте міграцію 20270103_chat.sql.',
+            503,
+          );
+        }
+        throw findError;
+      }
+      if (!existing) {
+        return jsonError('Повідомлення чату не знайдено.', 404);
+      }
+
+      const { error: deleteError } = await admin
+        .from('chat_messages')
+        .delete()
+        .eq('id', parsed.id);
+      if (deleteError) throw deleteError;
+
+      return NextResponse.json(
+        { ok: true, action: 'delete_chat_message', id: parsed.id },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'ban_chat_device') {
+      const { error: banError } = await admin.from('chat_bans').upsert(
+        {
+          device_id: parsed.deviceId,
+          reason: 'Порушення правил чату (рішення модератора)',
+          created_at: new Date().toISOString(),
+        },
+        { onConflict: 'device_id' },
+      );
+      if (banError) {
+        if (isMissingChatTable(banError)) {
+          return jsonError(
+            'Таблиця чату ще не створена. Застосуйте міграцію 20270103_chat.sql.',
+            503,
+          );
+        }
+        throw banError;
+      }
+
+      // Ховаємо всі повідомлення заблокованого пристрою.
+      const { error: hideError } = await admin
+        .from('chat_messages')
+        .update({ is_hidden: true })
+        .eq('device_id', parsed.deviceId);
+      if (hideError) {
+        if (isMissingChatTable(hideError)) {
+          return jsonError(
+            'Таблиця чату ще не створена. Застосуйте міграцію 20270103_chat.sql.',
+            503,
+          );
+        }
+        throw hideError;
+      }
+
+      return NextResponse.json(
+        { ok: true, action: 'ban_chat_device', deviceId: parsed.deviceId },
         { headers: NO_STORE_HEADERS },
       );
     }

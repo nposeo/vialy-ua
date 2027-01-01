@@ -2,10 +2,17 @@
 
 import type { AppSettings } from './appSettings';
 import {
+  mapChatMessageRow,
+  normalizeChatDeviceId,
+  type ChatMessageRow,
+  type ChatProfileRow,
+} from './chat.ts';
+import {
   MAX_POWER_SCHEDULE_LENGTH,
   isPowerQueueCodeInput,
   normalizePowerCity,
 } from './powerQueues.ts';
+import type { ChatTag } from '@/types/chat';
 import type { PowerCity, PowerQueueCode } from '@/types/power';
 
 const ADMIN_SETTING_KEYS = [
@@ -44,6 +51,18 @@ export interface AdminEvent {
   expiresAt: string;
   reportsFlag: number;
   isHidden: boolean;
+}
+
+export interface AdminChatMessage {
+  id: number;
+  deviceId: string;
+  nickname: string;
+  tag: ChatTag;
+  message: string;
+  createdAt: string;
+  reportsFlag: number;
+  isHidden: boolean;
+  isBanned: boolean;
 }
 
 export interface AdminRoadSegment {
@@ -151,6 +170,8 @@ export type ParsedAdminAction =
       hasPower: boolean | null;
       scheduleText: string | null | undefined;
     }
+  | { ok: true; action: 'delete_chat_message'; id: number }
+  | { ok: true; action: 'ban_chat_device'; deviceId: string }
   | { ok: false; error: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -242,6 +263,46 @@ export function sortReportsForModeration<
   });
 }
 
+/** Нормалізує рядок chat_messages для адмін-панелі (позивний і ранг із профілю). */
+export function mapAdminChatMessageRow(
+  row: ChatMessageRow | null | undefined,
+  profile: ChatProfileRow | null | undefined,
+  isBanned: boolean,
+): AdminChatMessage | null {
+  const message = mapChatMessageRow(row, profile);
+  if (!message) return null;
+  return {
+    id: message.id,
+    deviceId: message.deviceId,
+    nickname: message.nickname,
+    tag: message.tag,
+    message: message.message,
+    createdAt: message.createdAt,
+    reportsFlag: message.reportsFlag,
+    isHidden: message.isHidden,
+    isBanned,
+  };
+}
+
+/** Спочатку приховані/зі скаргами, далі — найновіші повідомлення чату. */
+export function sortChatForModeration<T extends AdminChatMessage>(
+  messages: readonly T[],
+): T[] {
+  return [...messages].sort((a, b) => {
+    const aPriority = Number(a.isHidden) * 2 + Number(a.reportsFlag > 0);
+    const bPriority = Number(b.isHidden) * 2 + Number(b.reportsFlag > 0);
+    if (bPriority !== aPriority) return bPriority - aPriority;
+
+    const aTime = Date.parse(a.createdAt);
+    const bTime = Date.parse(b.createdAt);
+    const timeA = Number.isFinite(aTime) ? aTime : 0;
+    const timeB = Number.isFinite(bTime) ? bTime : 0;
+    if (timeB !== timeA) return timeB - timeA;
+
+    return b.id - a.id;
+  });
+}
+
 /** Активна подія: не прихована, не прострочена, confirmations >= 0. */
 export function filterActiveEvents<
   T extends { confirmations: number; isHidden: boolean; expiresAt: string },
@@ -322,9 +383,23 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
     action !== 'update_road' &&
     action !== 'update_bridge' &&
     action !== 'update_settings' &&
-    action !== 'update_power_queue'
+    action !== 'update_power_queue' &&
+    action !== 'delete_chat_message' &&
+    action !== 'ban_chat_device'
   ) {
     return { ok: false, error: 'Невідома дія адмін-панелі.' };
+  }
+
+  if (action === 'delete_chat_message') {
+    const id = parsePositiveId(payload.id ?? payload.messageId);
+    if (id === null) return { ok: false, error: 'Некоректний ідентифікатор повідомлення чату.' };
+    return { ok: true, action, id };
+  }
+
+  if (action === 'ban_chat_device') {
+    const deviceId = normalizeChatDeviceId(payload.deviceId ?? payload.device_id);
+    if (!deviceId) return { ok: false, error: 'Некоректний ідентифікатор пристрою для бану.' };
+    return { ok: true, action, deviceId };
   }
 
   if (action === 'update_power_queue') {

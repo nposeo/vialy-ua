@@ -8,6 +8,7 @@ export const REPORTS_HIDE_THRESHOLD = 3;
 
 const FLAGGED_REPORTS_STORAGE_KEY = 'vialy:flagged-reports';
 const FLAGGED_EVENTS_STORAGE_KEY = 'vialy:flagged-events';
+const FLAGGED_CHAT_STORAGE_KEY = 'vialy:flagged-chat';
 
 function readFlaggedIds(storageKey: string): Set<number> {
   if (typeof window === 'undefined') return new Set();
@@ -63,4 +64,16 @@ export function hasFlaggedEvent(eventId: number): boolean {
 
 export function markEventFlagged(eventId: number): void {
   markFlaggedId(FLAGGED_EVENTS_STORAGE_KEY, eventId);
+}
+
+export function getFlaggedChatIds(): ReadonlySet<number> {
+  return readFlaggedIds(FLAGGED_CHAT_STORAGE_KEY);
+}
+
+export function hasFlaggedChatMessage(messageId: number): boolean {
+  return readFlaggedIds(FLAGGED_CHAT_STORAGE_KEY).has(messageId);
+}
+
+export function markChatMessageFlagged(messageId: number): void {
+  markFlaggedId(FLAGGED_CHAT_STORAGE_KEY, messageId);
 }

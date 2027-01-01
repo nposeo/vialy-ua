@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureCollection, Geometry, LineString } from 'geojson';
-import { AlertTriangle, CircleDollarSign, HelpCircle, Loader2, Zap } from 'lucide-react';
+import {
+  AlertTriangle,
+  CircleDollarSign,
+  HelpCircle,
+  Loader2,
+  MessageSquare,
+  Zap,
+} from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
 import AlertsLayer from '@/components/AlertsLayer';
 import AuthAccountButton from '@/components/AuthAccountButton';
@@ -11,6 +18,7 @@ import UserProfileModal from '@/components/UserProfileModal';
 import BridgeDrawer from '@/components/BridgeDrawer';
 import BridgesModal from '@/components/BridgesModal';
 import DriveModeModal from '@/components/DriveModeModal';
+import DriverChatModal from '@/components/DriverChatModal';
 import FeedbackModal from '@/components/FeedbackModal';
 import InstallPwaBanner from '@/components/InstallPwaBanner';
 import LeaderboardModal from '@/components/LeaderboardModal';
@@ -298,6 +306,7 @@ export default function HomeClient() {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [powerOutagesOpen, setPowerOutagesOpen] = useState(false);
+  const [driverChatOpen, setDriverChatOpen] = useState(false);
   const [searchPanelCollapsed, setSearchPanelCollapsed] = useState(true);
   const [deadReckoningRequest, setDeadReckoningRequest] = useState(0);
   const handleStartDeadReckoningFromPanel = useCallback(() => {
@@ -1552,6 +1561,11 @@ export default function HomeClient() {
         open={powerOutagesOpen}
         onClose={() => setPowerOutagesOpen(false)}
       />
+      <DriverChatModal
+        open={driverChatOpen}
+        deviceId={deviceId}
+        onClose={() => setDriverChatOpen(false)}
+      />
 
       {/* Компактні круглі кнопки інструментів: праворуч зверху, під компактною
           панеллю пошуку на мобільних і в кутку на десктопі. Не перекривають
@@ -1596,6 +1610,19 @@ export default function HomeClient() {
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-yellow-200 bg-yellow-50/95 text-yellow-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 active:scale-95"
           >
             <Zap className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDriverChatOpen(true)}
+            aria-label="Чат водіїв України"
+            title="💬 Чат водіїв"
+            className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50/95 text-emerald-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-emerald-300 hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-95"
+          >
+            <MessageSquare className="h-5 w-5" aria-hidden="true" />
+            <span
+              aria-hidden="true"
+              className="absolute right-0.5 top-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500"
+            />
           </button>
         </div>
       )}

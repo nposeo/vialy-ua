@@ -13,7 +13,9 @@ import {
 } from '@/lib/appSettings';
 import {
   searchRoadSegments,
+  sortChatForModeration,
   sortReportsForModeration,
+  type AdminChatMessage,
   type AdminEvent,
   type AdminReport,
   type AdminRoadSegment,
@@ -25,6 +27,7 @@ import {
   type PowerQueueRow,
 } from '@/lib/powerQueues';
 import { ROAD_EVENT_TYPE_META } from '@/types/event';
+import { CHAT_FILTERS, CHAT_FILTER_LABELS, CHAT_TAG_LABELS, type ChatFilter } from '@/types/chat';
 import {
   POWER_CITIES,
   POWER_CITY_LABELS,
@@ -47,7 +50,14 @@ import {
 } from '@/types/bridge';
 import { getRatingColor, getRatingLabel } from '@/types/road';
 
-type TabId = 'reports' | 'events' | 'roads' | 'bridges' | 'power' | 'settings';
+type TabId =
+  | 'reports'
+  | 'events'
+  | 'roads'
+  | 'bridges'
+  | 'power'
+  | 'chat'
+  | 'settings';
 
 interface AdminData {
   reports: AdminReport[];
@@ -55,6 +65,7 @@ interface AdminData {
   roads: AdminRoadSegment[];
   bridges: Bridge[];
   powerQueues: PowerQueue[];
+  chatMessages: AdminChatMessage[];
   settings: AppSettings;
 }
 
@@ -86,6 +97,8 @@ interface ActionPayload {
   reportsCount?: number;
   bridge?: unknown;
   powerQueue?: unknown;
+  chatMessage?: unknown;
+  deviceId?: string;
   settings?: unknown;
 }
 
@@ -157,6 +170,7 @@ export default function AdminDashboard() {
   const [syncingBridges, setSyncingBridges] = useState(false);
   const [powerDrafts, setPowerDrafts] = useState<Record<string, string>>({});
   const [powerCityFilter, setPowerCityFilter] = useState<'all' | PowerCity>('all');
+  const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(() => ({
     ...DEFAULT_APP_SETTINGS,
   }));
@@ -174,6 +188,7 @@ export default function AdminDashboard() {
               roads?: unknown;
               bridges?: unknown;
               powerQueues?: unknown;
+              chatMessages?: unknown;
               settings?: unknown;
               error?: string;
             }
@@ -211,6 +226,9 @@ export default function AdminDashboard() {
           ? (payload.powerQueues as PowerQueueRow[])
           : [];
         const loadedSettings = normalizeAppSettings(payload.settings);
+        const chatMessages = Array.isArray(payload.chatMessages)
+          ? sortChatForModeration(payload.chatMessages as AdminChatMessage[])
+          : [];
         setBridgeDrafts({});
         setPowerDrafts({});
         setSettingsDraft(loadedSettings);
@@ -224,6 +242,7 @@ export default function AdminDashboard() {
           powerQueues: powerQueueRows
             .map((row) => mapPowerQueueRow(row))
             .filter((queue): queue is PowerQueue => queue !== null),
+          chatMessages,
           settings: loadedSettings,
         });
       } catch {
@@ -573,6 +592,51 @@ export default function AdminDashboard() {
     );
   }
 
+  function handleDeleteChatMessage(message: AdminChatMessage) {
+    void performAction(
+      `chat-delete:${message.id}`,
+      { action: 'delete_chat_message', id: message.id },
+      () => {
+        setData((previous) => {
+          if (!previous) return previous;
+          return {
+            ...previous,
+            chatMessages: previous.chatMessages.filter((item) => item.id !== message.id),
+          };
+        });
+        setActionMessage('Повідомлення чату видалено.');
+      },
+    );
+  }
+
+  function handleBanChatDevice(message: AdminChatMessage) {
+    void performAction(
+      `chat-ban:${message.deviceId}`,
+      { action: 'ban_chat_device', deviceId: message.deviceId },
+      (payload) => {
+        const deviceId = (
+          typeof payload.deviceId === 'string' && payload.deviceId.trim()
+            ? payload.deviceId
+            : message.deviceId
+        ).toLowerCase();
+        setData((previous) => {
+          if (!previous) return previous;
+          return {
+            ...previous,
+            chatMessages: previous.chatMessages.map((item) =>
+              item.deviceId.toLowerCase() === deviceId
+                ? { ...item, isBanned: true, isHidden: true }
+                : item,
+            ),
+          };
+        });
+        setActionMessage(
+          `Пристрій водія «${message.nickname}» заблоковано для чату, його повідомлення приховано.`,
+        );
+      },
+    );
+  }
+
   async function handleSyncBridges() {
     if (syncingBridges || busyKey) return;
     setSyncingBridges(true);
@@ -734,6 +798,7 @@ export default function AdminDashboard() {
     roads: [],
     bridges: [],
     powerQueues: [],
+    chatMessages: [],
     settings: DEFAULT_APP_SETTINGS,
   };
   const closedBridgesCount = dashboard.bridges.filter(isBridgeClosed).length;
@@ -766,6 +831,11 @@ export default function AdminDashboard() {
       hideCount: true,
     },
     {
+      id: 'chat',
+      label: '💬 Чат (Модерація)',
+      count: dashboard.chatMessages.length,
+    },
+    {
       id: 'settings',
       label: '⚙️ Налаштування та донати',
       count: 5,
@@ -777,6 +847,9 @@ export default function AdminDashboard() {
   );
   const filteredPowerQueues = dashboard.powerQueues.filter(
     (queue) => powerCityFilter === 'all' || queue.city === powerCityFilter,
+  );
+  const filteredChatMessages = dashboard.chatMessages.filter(
+    (message) => chatFilter === 'all' || message.tag === chatFilter,
   );
 
   return (
@@ -1745,6 +1818,168 @@ export default function AdminDashboard() {
                         </button>
                       </div>
                     </form>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      ) : null}
+
+      {activeTab === 'chat' ? (
+        <section
+          id="admin-panel-chat"
+          role="tabpanel"
+          aria-labelledby="admin-tab-chat"
+          className="space-y-4"
+        >
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="flex items-center gap-1.5 text-base font-extrabold text-white">
+              <span aria-hidden="true">💬</span>
+              <span>Чат водіїв (Модерація)</span>
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              Останні повідомлення живого чату. Видалення прибирає повідомлення з ленти
+              назавжди, бан блокує пристрій (
+              <span className="font-mono text-slate-300">device_id</span>) для нових
+              повідомлень і приховує всі його повідомлення.
+            </p>
+            <p className="mt-1.5 text-xs text-slate-400">
+              Усього показано:{' '}
+              <span className="font-bold text-slate-200">{dashboard.chatMessages.length}</span>
+              {' · '}
+              <span className="font-bold text-rose-300">
+                прихованих: {dashboard.chatMessages.filter((item) => item.isHidden).length}
+              </span>
+              {' · '}
+              <span className="font-bold text-amber-300">
+                зі скаргами: {dashboard.chatMessages.filter((item) => item.reportsFlag > 0).length}
+              </span>
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Фільтр повідомлень чату за регіоном"
+            className="flex flex-wrap gap-2"
+          >
+            {CHAT_FILTERS.map((item) => {
+              const active = chatFilter === item;
+              const count =
+                item === 'all'
+                  ? dashboard.chatMessages.length
+                  : dashboard.chatMessages.filter((message) => message.tag === item).length;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setChatFilter(item)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                    active
+                      ? 'border-sky-400 bg-sky-500/20 text-white'
+                      : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span>{CHAT_FILTER_LABELS[item]}</span>
+                  <span className="rounded-full bg-slate-800 px-1.5 text-[10px] font-extrabold text-slate-300">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {dashboard.chatMessages.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Повідомлень у чаті ще немає або таблиця{' '}
+              <span className="font-mono text-slate-300">chat_messages</span> не створена.
+              Застосуйте міграцію{' '}
+              <span className="font-mono text-slate-300">20270103_chat.sql</span> у Supabase.
+            </div>
+          ) : filteredChatMessages.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Для вибраного регіону повідомлень немає.
+            </div>
+          ) : (
+            <ul className="grid gap-3 lg:grid-cols-2">
+              {filteredChatMessages.map((message) => {
+                const deleting = busyKey === `chat-delete:${message.id}`;
+                const banning = busyKey === `chat-ban:${message.deviceId}`;
+                const flagged = message.reportsFlag > 0;
+                return (
+                  <li
+                    key={message.id}
+                    className={`rounded-2xl border p-4 ${
+                      message.isHidden
+                        ? 'border-rose-500/40 bg-rose-500/10'
+                        : flagged
+                          ? 'border-amber-500/40 bg-amber-500/5'
+                          : 'border-slate-800 bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-white">
+                          {message.nickname}
+                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[10px] text-slate-500">
+                          {message.deviceId}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <span className="rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+                          {CHAT_TAG_LABELS[message.tag]}
+                        </span>
+                        {flagged ? (
+                          <span className="rounded-full border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 text-[11px] font-bold text-rose-200">
+                            🚩 {message.reportsFlag}
+                          </span>
+                        ) : null}
+                        {message.isHidden ? (
+                          <span className="rounded-full border border-slate-600 bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-300">
+                            приховано
+                          </span>
+                        ) : null}
+                        {message.isBanned ? (
+                          <span className="rounded-full border border-rose-400/40 bg-rose-600/30 px-2 py-0.5 text-[11px] font-bold text-rose-100">
+                            🔨 забанено
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <p className="mt-3 whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2 text-sm text-slate-200">
+                      {message.message}
+                    </p>
+
+                    <p className="mt-2 text-[11px] text-slate-500">
+                      Додано: {formatDateTime(message.createdAt)}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteChatMessage(message)}
+                        disabled={busyKey !== null}
+                        className="inline-flex h-9 items-center justify-center rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white transition hover:bg-rose-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {deleting ? 'Видалення…' : 'Видалити'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBanChatDevice(message)}
+                        disabled={busyKey !== null || message.isBanned}
+                        className="inline-flex h-9 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {message.isBanned
+                          ? 'Пристрій заблоковано'
+                          : banning
+                            ? 'Блокування…'
+                            : 'Забанити спамера'}
+                      </button>
+                    </div>
                   </li>
                 );
               })}
