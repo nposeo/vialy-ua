@@ -5,9 +5,11 @@ import { AlertTriangle, CheckCircle2, Loader2, Send, X } from 'lucide-react';
 import BridgeIcon from '@/components/BridgeIcon';
 import { reportBridgeChange } from '@/services/bridgesService';
 import {
+  BRIDGE_CITY_LABELS,
   BRIDGE_INDICATOR_META,
   BRIDGE_INDICATOR_ORDER,
   formatClosedBridgesRouteWarning,
+  getBridgeIndicatorTooltip,
   getBridgeIndicatorValue,
   getBridgeSeverity,
   getBridgeSeverityLabel,
@@ -71,12 +73,20 @@ export default function BridgeDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [tooltip, setTooltip] = useState<{ text: string } | null>(null);
   const formOpenedAtRef = useRef<number>(0);
 
   // Фіксуємо час відкриття форми репорту для перевірки time-to-submit на сервері.
   useEffect(() => {
     if (reportOpen) formOpenedAtRef.current = Date.now();
   }, [reportOpen]);
+
+  // Підказка про індикатор автоматично зникає через 3 секунди.
+  useEffect(() => {
+    if (!tooltip) return;
+    const timer = window.setTimeout(() => setTooltip(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [tooltip]);
 
   const severity = getBridgeSeverity(bridge);
   const styles = SEVERITY_STYLES[severity];
@@ -95,6 +105,8 @@ export default function BridgeDrawer({
   };
 
   const handleIndicatorSelect = (indicator: BridgeIndicatorKey) => {
+    const indicatorValue = getBridgeIndicatorValue(bridge, indicator);
+    setTooltip({ text: getBridgeIndicatorTooltip(indicator, indicatorValue) });
     if (reportOpen && selectedIndicator === indicator) {
       setReportOpen(false);
       return;
@@ -158,7 +170,7 @@ export default function BridgeDrawer({
               {getBridgeSeverityLabel(severity)}
             </span>
             <span className="text-[11px] font-medium text-slate-500">
-              {bridge.city === 'kyiv' ? 'Київ' : 'Дніпро'}
+              {BRIDGE_CITY_LABELS[bridge.city]}
             </span>
           </div>
         </div>
@@ -189,13 +201,6 @@ export default function BridgeDrawer({
         <ul className="mt-2 space-y-2">
           {BRIDGE_INDICATOR_ORDER.map((key) => {
             const value = getBridgeIndicatorValue(bridge, key);
-            // Метро та піший прохід приховуємо, якщо вони не застосовуються до мосту.
-            if (
-              value === 'none' &&
-              (key === 'metro' || key === 'pedestrian')
-            ) {
-              return null;
-            }
             const indicatorMeta = BRIDGE_INDICATOR_META[key];
             const isSelectedForReport = reportOpen && selectedIndicator === key;
             const tone =
@@ -369,6 +374,16 @@ export default function BridgeDrawer({
           </p>
         </div>
       </div>
+
+      {tooltip && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed left-1/2 top-20 z-[90] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-xl bg-slate-900 px-4 py-2.5 text-center text-xs font-semibold leading-snug text-white shadow-2xl ring-1 ring-white/10"
+        >
+          {tooltip.text}
+        </div>
+      )}
 
       <div className="border-t border-slate-200 px-3 pt-3 pb-safe">
         <button

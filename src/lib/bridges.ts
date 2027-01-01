@@ -9,6 +9,7 @@ import type {
 const BRIDGE_CITY_LABELS: Record<BridgeCity, string> = {
   kyiv: 'Київ',
   dnipro: 'Дніпро',
+  zaporizhzhia: 'Запоріжжя',
 };
 
 const BRIDGE_INDICATOR_KEYS: readonly BridgeIndicatorKey[] = [
@@ -20,7 +21,7 @@ const BRIDGE_INDICATOR_KEYS: readonly BridgeIndicatorKey[] = [
 ];
 
 function isBridgeCityLocal(value: unknown): value is BridgeCity {
-  return value === 'kyiv' || value === 'dnipro';
+  return value === 'kyiv' || value === 'dnipro' || value === 'zaporizhzhia';
 }
 
 function isBridgeIndicatorKeyLocal(value: unknown): value is BridgeIndicatorKey {

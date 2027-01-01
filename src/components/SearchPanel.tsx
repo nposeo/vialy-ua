@@ -21,6 +21,7 @@ import {
   Circle,
   Clock,
   Flag,
+  Footprints,
   Loader2,
   MapPin,
   MousePointerClick,
@@ -58,7 +59,10 @@ import {
   type RouteMode,
 } from '@/types/road';
 import { formatRouteEventsWarning } from '@/types/event';
-import { formatClosedBridgesRouteWarning } from '@/types/bridge';
+import {
+  formatClosedBridgesRouteWarning,
+  formatClosedPedestrianBridgesRouteWarning,
+} from '@/types/bridge';
 import type { PoiType, RoutePoi } from '@/types/poi';
 
 interface SearchPanelProps {
@@ -87,7 +91,7 @@ interface SearchPanelProps {
   routingError: string | null;
   /** Відкриває модальне вікно «Топ водіїв тижня» (кнопка з кубком у шапці на мобільних). */
   onOpenLeaderboard?: () => void;
-  /** Відкриває модальне вікно «Мости» зі списком мостів Києва та Дніпра. */
+  /** Відкриває модальне вікно «Мости» зі списком мостів Києва, Дніпра та Запоріжжя. */
   onOpenBridges?: () => void;
   /** Кількість перекритих мостів для червоного індикатора на кнопці. */
   closedBridgesCount?: number;
@@ -461,6 +465,7 @@ function RouteSummary({
   const [camerasOpen, setCamerasOpen] = useState(false);
   const [poisOpen, setPoisOpen] = useState(false);
   const [poiFilter, setPoiFilter] = useState<'all' | PoiType>('all');
+  const isFootMode = mode === 'foot';
   const { metrics } = route;
   const routeCameras = route.cameras ?? [];
   const routeEvents = route.events ?? [];
@@ -468,10 +473,17 @@ function RouteSummary({
   const filteredPois =
     poiFilter === 'all' ? routePois : routePois.filter((poi) => poi.type === poiFilter);
   const eventsWarning = formatRouteEventsWarning(routeEvents);
-  const closedBridgesWarning = formatClosedBridgesRouteWarning(route.closedBridges ?? []);
+  const closedBridgesWarning = isFootMode
+    ? formatClosedPedestrianBridgesRouteWarning(route.closedBridges ?? [])
+    : formatClosedBridgesRouteWarning(route.closedBridges ?? []);
   const distanceKm = getRouteDistanceKm(route);
   const fastDistanceKm = fastRoute ? getRouteDistanceKm(fastRoute) : null;
-  const fuelCost = calculateFuelCost(distanceKm, fuelSettings);
+  const fuelCost = isFootMode ? 0 : calculateFuelCost(distanceKm, fuelSettings);
+  const modeBadge = isFootMode
+    ? { label: '🚶 Пішки', className: 'bg-teal-100 text-teal-700' }
+    : mode === 'fast'
+      ? { label: '⚡ Швидкий', className: 'bg-blue-100 text-blue-700' }
+      : { label: '🛣️ Комфорт', className: 'bg-emerald-100 text-emerald-700' };
   const hasRating = metrics.ratedDistanceKm > 0;
   const ratingColor = hasRating ? getRatingColor(metrics.avgRating) : '#94a3b8';
   const coveragePercent = Math.round(metrics.coverage * 100);
@@ -500,11 +512,9 @@ function RouteSummary({
           </span>
         ) : (
           <span
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-              mode === 'fast' ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'
-            }`}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${modeBadge.className}`}
           >
-            {mode === 'fast' ? '⚡ Швидкий' : '🛣️ Комфорт'}
+            {modeBadge.label}
           </span>
         )}
       </div>
@@ -574,13 +584,15 @@ function RouteSummary({
         </p>
       )}
 
-      <FuelCalculator
-        distanceKm={distanceKm}
-        fastDistanceKm={fastDistanceKm}
-        mode={mode}
-        settings={fuelSettings}
-        onSettingsChange={onFuelSettingsChange}
-      />
+      {!isFootMode && (
+        <FuelCalculator
+          distanceKm={distanceKm}
+          fastDistanceKm={fastDistanceKm}
+          mode={mode}
+          settings={fuelSettings}
+          onSettingsChange={onFuelSettingsChange}
+        />
+      )}
 
       {routeCameras.length > 0 && (
         <div className="mt-2.5 border-t border-slate-200/80 pt-2.5">
@@ -755,6 +767,11 @@ function RouteSummary({
 const MODE_OPTIONS: Array<{ value: RouteMode; label: string; hint: string }> = [
   { value: 'fast', label: '⚡ Швидкий', hint: 'Найшвидший маршрут за часом OSRM' },
   { value: 'comfort', label: '🛣️ Комфорт', hint: 'В обхід розбитих і критичних ділянок' },
+  {
+    value: 'foot',
+    label: 'Пішки',
+    hint: 'Піший маршрут: час розраховано для середньої швидкості 5 км/год',
+  },
 ];
 
 export default function SearchPanel({
@@ -964,7 +981,7 @@ export default function SearchPanel({
                     ? `Моніторинг мостів: ${closedBridgesCount} закрито. Відкрити список мостів`
                     : 'Моніторинг мостів. Відкрити список мостів'
                 }
-                title="Моніторинг статусу мостів (Київ, Дніпро)"
+                title="Моніторинг статусу мостів (Київ, Дніпро, Запоріжжя)"
                 className={`vialy-bridges-button inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-bold shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-3 ${
                   (closedBridgesCount ?? 0) > 0
                     ? 'border-red-300 bg-red-50 text-red-700 hover:border-red-400 hover:bg-red-100'
@@ -1047,13 +1064,21 @@ export default function SearchPanel({
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => onModeChange(option.value)}
-                    className={`min-w-0 flex-1 rounded-lg px-2 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                    title={option.hint}
+                    className={`min-w-0 flex-1 rounded-lg px-1.5 py-2 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:text-sm ${
                       isActive
                         ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
                         : 'text-slate-500 hover:text-slate-700'
                     }`}
                   >
-                    {option.label}
+                    {option.value === 'foot' ? (
+                      <span className="inline-flex items-center justify-center gap-1">
+                        <Footprints className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{option.label}</span>
+                      </span>
+                    ) : (
+                      option.label
+                    )}
                   </button>
                 );
               })}

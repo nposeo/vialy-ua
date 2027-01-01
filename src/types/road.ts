@@ -187,7 +187,15 @@ export interface RouteAlternative {
   metrics: RouteMetrics;
 }
 
-export type RouteMode = 'fast' | 'comfort';
+export type RouteMode = 'fast' | 'comfort' | 'foot';
+
+/** Профіль маршрутизації для запиту до /api/route. */
+export type RouteProfile = 'driving' | 'foot';
+
+/** Профіль для конкретного режиму побудови маршруту. */
+export function getRouteProfile(mode: RouteMode): RouteProfile {
+  return mode === 'foot' ? 'foot' : 'driving';
+}
 
 export interface MapPoint {
   lng: number;

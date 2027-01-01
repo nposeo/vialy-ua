@@ -39,6 +39,27 @@ export function findClosedBridgesOnRoute(
   return matches;
 }
 
+/**
+ * Знаходить мости, закриті для пішоходів, у радіусі 120 м від лінії пішого маршруту.
+ */
+export function findClosedPedestrianBridgesOnRoute(
+  routeLine: Feature<LineString>,
+  bridges: readonly Bridge[],
+): RouteClosedBridge[] {
+  if (bridges.length === 0) return [];
+
+  const matches: RouteClosedBridge[] = [];
+  for (const bridge of bridges) {
+    if (bridge.pedestrian !== 'closed') continue;
+    const bridgePoint = point([bridge.lng, bridge.lat]);
+    const distanceKm = pointToLineDistance(bridgePoint, routeLine, { units: 'kilometers' });
+    if (distanceKm <= BRIDGE_MATCH_RADIUS_KM) {
+      matches.push({ id: bridge.id, name: bridge.name });
+    }
+  }
+  return matches;
+}
+
 /** Додатковий час (секунди) для маршруту, що проходить через перекритий міст. */
 export function getRouteDurationPenaltySeconds(
   closedBridges: readonly RouteClosedBridge[],

@@ -8,6 +8,7 @@ import {
   BRIDGE_CITY_LABELS,
   BRIDGE_INDICATOR_META,
   BRIDGE_INDICATOR_ORDER,
+  getBridgeIndicatorTooltip,
   getBridgeIndicatorValue,
   getBridgeSeverity,
   getBridgeSeverityLabel,
@@ -52,6 +53,7 @@ export default function BridgesModal({
   onShowOnMap,
 }: BridgesModalProps) {
   const [city, setCity] = useState<BridgeCity>(initialCity);
+  const [tooltip, setTooltip] = useState<{ text: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -61,6 +63,20 @@ export default function BridgesModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, onClose]);
+
+  // Підказка про індикатор автоматично зникає через 3 секунди.
+  useEffect(() => {
+    if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- очищення підказки після закриття модалки
+      setTooltip(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!tooltip) return;
+    const timer = window.setTimeout(() => setTooltip(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [tooltip]);
 
   const cityBridges = useMemo(
     () => bridges.filter((bridge) => bridge.city === city),
@@ -109,7 +125,7 @@ export default function BridgesModal({
         <div
           role="tablist"
           aria-label="Місто"
-          className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-50 p-1.5"
+          className="grid grid-cols-3 gap-1 border-b border-slate-200 bg-slate-50 p-1.5"
         >
           {BRIDGE_CITIES.map((item) => {
             const active = city === item;
@@ -182,7 +198,10 @@ export default function BridgesModal({
                       </div>
                       <button
                         type="button"
-                        onClick={() => onShowOnMap(bridge)}
+                        onClick={() => {
+                          setTooltip(null);
+                          onShowOnMap(bridge);
+                        }}
                         className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                       >
                         <MapPin className="h-3 w-3" aria-hidden="true" />
@@ -196,24 +215,32 @@ export default function BridgesModal({
                         const meta = BRIDGE_INDICATOR_META[key];
                         const isNone = value === 'none';
                         return (
-                          <li
-                            key={key}
-                            title={`${meta.label}: ${getBridgeStatusLabel(key, value)}`}
-                            className={`flex flex-col items-center gap-0.5 rounded-lg border px-1 py-1.5 text-center ${
-                              isNone
-                                ? 'border-slate-100 bg-slate-50 opacity-50'
-                                : 'border-slate-200 bg-slate-50/70'
-                            }`}
-                          >
-                            <span className="text-sm leading-none" aria-hidden="true">
-                              {meta.icon}
-                            </span>
-                            <span className="text-xs leading-none" aria-hidden="true">
-                              {getBridgeStatusEmoji(key, value)}
-                            </span>
-                            <span className="sr-only">
-                              {meta.label}: {getBridgeStatusLabel(key, value)}
-                            </span>
+                          <li key={key}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTooltip({
+                                  text: getBridgeIndicatorTooltip(key, value),
+                                })
+                              }
+                              title={`${meta.label}: ${getBridgeStatusLabel(key, value)}`}
+                              aria-label={`${meta.label}: ${getBridgeStatusLabel(key, value)}`}
+                              className={`flex w-full flex-col items-center gap-0.5 rounded-lg border px-1 py-1.5 text-center transition hover:border-sky-300 hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 active:scale-95 ${
+                                isNone
+                                  ? 'border-slate-100 bg-slate-50 opacity-50'
+                                  : 'border-slate-200 bg-slate-50/70'
+                              }`}
+                            >
+                              <span className="text-sm leading-none" aria-hidden="true">
+                                {meta.icon}
+                              </span>
+                              <span className="text-xs leading-none" aria-hidden="true">
+                                {getBridgeStatusEmoji(key, value)}
+                              </span>
+                              <span className="sr-only">
+                                {meta.label}: {getBridgeStatusLabel(key, value)}
+                              </span>
+                            </button>
                           </li>
                         );
                       })}
@@ -234,6 +261,16 @@ export default function BridgesModal({
           Дані Києва оновлюються з каналу @mostykyiv.
         </div>
       </div>
+
+      {tooltip && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-[90] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-xl bg-slate-900 px-4 py-2.5 text-center text-xs font-semibold leading-snug text-white shadow-2xl ring-1 ring-white/10"
+        >
+          {tooltip.text}
+        </div>
+      )}
     </div>
   );
 }

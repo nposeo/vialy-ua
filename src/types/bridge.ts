@@ -1,11 +1,12 @@
 /** Типи та довідкові дані для моніторингу статусу мостів (етап 17). */
 
-export const BRIDGE_CITIES = ['kyiv', 'dnipro'] as const;
+export const BRIDGE_CITIES = ['kyiv', 'dnipro', 'zaporizhzhia'] as const;
 export type BridgeCity = (typeof BRIDGE_CITIES)[number];
 
 export const BRIDGE_CITY_LABELS: Record<BridgeCity, string> = {
   kyiv: 'Київ',
   dnipro: 'Дніпро',
+  zaporizhzhia: 'Запоріжжя',
 };
 
 /** Статус індикатора мосту. `none` означає, що індикатор не застосовується. */
@@ -227,4 +228,43 @@ export function formatClosedBridgesRouteWarning(
   if (closedBridges.length === 0) return null;
   const names = Array.from(new Set(closedBridges.map((bridge) => bridge.name)));
   return `🚨 Увага! Маршрут проходить через перекритий міст (${names.join(', ')}). Оберіть інший переїзд!`;
+}
+
+/** Червоне попередження для пішого маршруту, якщо міст закритий для пішоходів. */
+export function formatClosedPedestrianBridgesRouteWarning(
+  closedBridges: readonly { id: string; name: string }[],
+): string | null {
+  if (closedBridges.length === 0) return null;
+  const names = Array.from(new Set(closedBridges.map((bridge) => bridge.name)));
+  return `🚨 Піший прохід через міст (${names.join(', ')}) зараз зачинено!`;
+}
+
+/** Коротка розшифровка стану індикатора мосту для вспливаючої підказки. */
+export function getBridgeIndicatorTooltip(
+  key: BridgeIndicatorKey,
+  status: BridgeIndicatorStatus,
+): string {
+  switch (key) {
+    case 'right_bank':
+      if (status === 'open') return '➡️ Проїзд з лівого на правий берег дозволено';
+      if (status === 'restricted') return '⚠️ Проїзд на правий берег обмежено';
+      return '🚫 Проїзд з лівого на правий берег заборонено';
+    case 'left_bank':
+      if (status === 'open') return '⬅️ Проїзд з правого на лівий берег дозволено';
+      if (status === 'restricted') return '⚠️ Проїзд на лівий берег обмежено';
+      return '🚫 Проїзд з правого на лівий берег заборонено';
+    case 'public_transport':
+      if (status === 'open') return '🚌 Рух громадського транспорту дозволено';
+      if (status === 'restricted') return '⚠️ Рух громадського транспорту обмежено';
+      return '🚫 Громадський транспорт не курсує';
+    case 'metro':
+      if (status === 'open') return '🚇 Метро працює';
+      if (status === 'closed') return '🚫 Метро через міст не курсує';
+      if (status === 'restricted') return '⚠️ Рух метро обмежено';
+      return 'ℹ️ На цьому мосту немає лінії метро';
+    case 'pedestrian':
+      if (status === 'open') return '🚶 Піший прохід дозволено';
+      if (status === 'restricted') return '⚠️ Піший прохід обмежено';
+      return '🚫 Піший прохід заборонено';
+  }
 }

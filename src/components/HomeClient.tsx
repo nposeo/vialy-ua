@@ -85,6 +85,7 @@ import {
 } from '@/types/event';
 import {
   getRoadClassFromRef,
+  getRouteProfile,
   type GeocodingResult,
   type MapPoint,
   type RoadClass,
@@ -317,7 +318,7 @@ export default function HomeClient() {
     roadEventsRef.current = roadEvents;
   }, [roadEvents]);
 
-  // Етап 17: моніторинг статусу мостів (Київ, Дніпро) та картка/модалка мостів.
+  // Етап 17: моніторинг статусу мостів (Київ, Дніпро, Запоріжжя) та картка/модалка мостів.
   const [bridges, setBridges] = useState<Bridge[]>([]);
   const bridgesRef = useRef<Bridge[]>([]);
   useEffect(() => {
@@ -728,6 +729,7 @@ export default function HomeClient() {
           roadEventsRef.current,
           bridgesRef.current,
           controller.signal,
+          getRouteProfile(mode),
         );
         if (!active) return;
         setRoutes(alternatives);
@@ -750,7 +752,7 @@ export default function HomeClient() {
       active = false;
       controller.abort();
     };
-  }, [origin, destination, hasMyLocation, isDataReady, retryToken]);
+  }, [origin, destination, hasMyLocation, isDataReady, retryToken, mode]);
 
   // Свіжі оцінки з бази (або щойно надісланий відгук) одразу впливають на
   // метрики вже побудованих маршрутів, зокрема на вибір режиму «Комфорт».
@@ -767,9 +769,11 @@ export default function HomeClient() {
         cameras?.features ?? [],
         roadEvents,
         bridges,
+        undefined,
+        getRouteProfile(mode),
       ),
     );
-  }, [roads, cameras, roadEvents, bridges]);
+  }, [roads, cameras, roadEvents, bridges, mode]);
 
   const bestRoute = useMemo(() => pickBestRoute(routes, mode), [routes, mode]);
   const alternativeRoutes = useMemo(() => getAlternativeRoutes(routes), [routes]);
@@ -813,7 +817,7 @@ export default function HomeClient() {
 
   const handleModeChange = useCallback((nextMode: RouteMode) => {
     setMode(nextMode);
-    // Зміна режиму знову обирає оптимальний маршрут («Швидкий» або «Комфорт»).
+    // Зміна режиму знову обирає оптимальний маршрут («Швидкий», «Комфорт» або «Пішки»).
     setSelectedRouteOverride(null);
     setIsAlternativeMode(false);
     setAltIndex(0);

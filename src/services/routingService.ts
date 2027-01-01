@@ -17,6 +17,7 @@ import type { CameraFeature, RouteCamera } from '@/types/camera';
 import type { Bridge } from '@/types/bridge';
 import {
   findClosedBridgesOnRoute,
+  findClosedPedestrianBridgesOnRoute,
   findDetourBridgeForClosedRoutes,
   getRouteDurationPenaltySeconds,
 } from '@/lib/routeBridgePolicy';
@@ -34,10 +35,21 @@ import type {
   RoadFeature,
   RouteAlternative,
   RouteMode,
+  RouteProfile,
 } from '@/types/road';
 
 const ROUTE_ENDPOINT = '/api/route';
 const POIS_URL = '/pois.geojson';
+
+/** Середня швидкість пішохода, км/год. */
+export const WALKING_SPEED_KMH = 5;
+const WALKING_SPEED_MPS = (WALKING_SPEED_KMH * 1000) / 3600;
+
+/** Реалістичний час пішого маршруту за середньої швидкості 5 км/год. */
+export function getWalkingDurationSeconds(distanceMeters: number): number {
+  if (!Number.isFinite(distanceMeters) || distanceMeters <= 0) return 0;
+  return distanceMeters / WALKING_SPEED_MPS;
+}
 
 /** Крок дискретизації маршруту для оцінки покриття, км. */
 const MIN_SLICE_KM = 0.1;
@@ -286,6 +298,7 @@ export async function fetchOsrmRoutes(
   signal?: AbortSignal,
   via?: MapPoint,
   extended = false,
+  profile: RouteProfile = 'driving',
 ): Promise<OsrmRoute[]> {
   // Запит іде через серверний проксі /api/route, щоб уникнути CORS/User-Agent
   // обмежень публічного OSRM у продакшні.
@@ -295,6 +308,9 @@ export async function fetchOsrmRoutes(
     lon2: destination.lng.toFixed(6),
     lat2: destination.lat.toFixed(6),
   });
+  if (profile === 'foot') {
+    params.set('profile', 'foot');
+  }
   // Необов’язкова проміжна точка (наприклад, відкритий міст для об’їзду).
   if (via) {
     params.set('viaLon', via.lng.toFixed(6));
@@ -349,6 +365,10 @@ export async function fetchOsrmRoutes(
   // геометрію одразу після отримання, щоб аналіз і рендер карти не гальмували.
   return validRoutes.map((route) => ({
     ...route,
+    duration:
+      profile === 'foot'
+        ? getWalkingDurationSeconds(route.distance)
+        : route.duration,
     geometry: {
       ...route.geometry,
       coordinates: simplifyRouteCoordinates(route.geometry.coordinates),
@@ -775,7 +795,9 @@ function evaluateRoute(
   events: readonly RoadEvent[] = [],
   pois: readonly PoiFeature[] = [],
   bridges: readonly Bridge[] = [],
+  profile: RouteProfile = 'driving',
 ): RouteAlternative {
+  const isFoot = profile === 'foot';
   const coordinates = route.geometry.coordinates;
   const routeLine = lineString(coordinates);
   const totalDistanceKm = length(routeLine, { units: 'kilometers' });
@@ -783,14 +805,20 @@ function evaluateRoute(
   const geometricKm = cumulative[cumulative.length - 1];
   const routeGeometryIndex = buildRouteGeometryIndex(coordinates, cumulative);
   const eventsOnRoute = findEventsOnRoute(routeLine, events);
-  const closedBridgesOnRoute = findClosedBridgesOnRoute(routeLine, bridges);
-  const bridgePenaltySeconds = getRouteDurationPenaltySeconds(closedBridgesOnRoute);
+  const closedBridgesOnRoute = isFoot
+    ? findClosedPedestrianBridgesOnRoute(routeLine, bridges)
+    : findClosedBridgesOnRoute(routeLine, bridges);
+  const bridgePenaltySeconds = isFoot
+    ? 0
+    : getRouteDurationPenaltySeconds(closedBridgesOnRoute);
   const poisOnRoute =
     pois.length > 0 ? findPoisOnRouteIndexed(routeGeometryIndex, pois) : [];
   const camerasOnRoute =
     cameras.length > 0 ? findCamerasOnRoute(routeGeometryIndex, cameras) : [];
 
-  const baseDuration = route.duration;
+  const baseDuration = isFoot
+    ? getWalkingDurationSeconds(route.distance)
+    : route.duration;
   const sampleCount = Math.max(1, Math.min(MAX_SAMPLES, Math.ceil(totalDistanceKm / MIN_SLICE_KM)));
   const sliceKm = totalDistanceKm / sampleCount;
   const sliceDuration = baseDuration / sampleCount;
@@ -864,9 +892,10 @@ export async function buildRouteAlternatives(
   events: RoadEvent[] = [],
   bridges: readonly Bridge[] = [],
   signal?: AbortSignal,
+  profile: RouteProfile = 'driving',
 ): Promise<RouteAlternative[]> {
   const [rawRoutes, pois] = await Promise.all([
-    fetchOsrmRoutes(origin, destination, signal, undefined, true),
+    fetchOsrmRoutes(origin, destination, signal, undefined, true, profile),
     loadPois().catch((error: unknown) => {
       console.error('Не вдалося завантажити /pois.geojson', error);
       return [] as readonly PoiFeature[];
@@ -881,8 +910,18 @@ export async function buildRouteAlternatives(
   const index = buildRoadIndex(preparedRoads);
 
   const baseRoutes = rawRoutes.map((route, routeIndex) =>
-    evaluateRoute(route, index, `route-${routeIndex}`, cameras, events, pois, bridges),
+    evaluateRoute(
+      route,
+      index,
+      `route-${routeIndex}`,
+      cameras,
+      events,
+      pois,
+      bridges,
+      profile,
+    ),
   );
+  if (profile === 'foot') return baseRoutes;
 
   // Якщо ВСІ базові альтернативи проходять через перекритий міст,
   // повторюємо запит OSRM через найближчий відкритий міст того ж міста.
@@ -893,10 +932,17 @@ export async function buildRouteAlternatives(
   if (!detourBridge) return baseRoutes;
 
   try {
-    const detourRawRoutes = await fetchOsrmRoutes(origin, destination, signal, {
-      lng: detourBridge.lng,
-      lat: detourBridge.lat,
-    });
+    const detourRawRoutes = await fetchOsrmRoutes(
+      origin,
+      destination,
+      signal,
+      {
+        lng: detourBridge.lng,
+        lat: detourBridge.lat,
+      },
+      false,
+      profile,
+    );
     if (signal?.aborted) {
       throw new DOMException('Запит скасовано', 'AbortError');
     }
@@ -909,6 +955,7 @@ export async function buildRouteAlternatives(
         events,
         pois,
         bridges,
+        profile,
       ),
     );
     return dedupeAndSortRoutes([...baseRoutes, ...detourRoutes]);
@@ -933,6 +980,7 @@ export function recalculateRouteMetrics(
   events: RoadEvent[] = [],
   bridges: readonly Bridge[] = [],
   pois: readonly PoiFeature[] = getCachedPois(),
+  profile: RouteProfile = 'driving',
 ): RouteAlternative[] {
   if (routes.length === 0) return routes;
 
@@ -957,6 +1005,7 @@ export function recalculateRouteMetrics(
       events,
       pois,
       bridges,
+      profile,
     ),
   );
 }
@@ -971,9 +1020,10 @@ export function pickBestRoute(
 ): RouteAlternative | null {
   if (routes.length === 0) return null;
 
+  const useComfort = mode === 'comfort';
   return routes.reduce((best, route) => {
-    const value = mode === 'fast' ? route.duration : route.metrics.penaltyDuration;
-    const bestValue = mode === 'fast' ? best.duration : best.metrics.penaltyDuration;
+    const value = useComfort ? route.metrics.penaltyDuration : route.duration;
+    const bestValue = useComfort ? best.metrics.penaltyDuration : best.duration;
     return value < bestValue ? route : best;
   });
 }

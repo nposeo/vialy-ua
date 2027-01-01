@@ -4,9 +4,18 @@ import {
   generateExtendedViaWaypoints,
 } from '../../../lib/routeAlternatives.ts';
 
-const OSRM_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
+const OSRM_DRIVING_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
+const OSRM_FOOT_ENDPOINT = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 const USER_AGENT = 'VialyUA-App/1.0';
 const UPSTREAM_TIMEOUT_MS = 12000;
+/** Середня швидкість пішохода для реалістичного часу пішого маршруту. */
+const WALKING_SPEED_MPS = (5 * 1000) / 3600;
+
+type RouteProfile = 'driving' | 'foot';
+
+function getWalkingDurationSeconds(distanceMeters: number): number {
+  return distanceMeters / WALKING_SPEED_MPS;
+}
 
 interface OsrmRoute {
   geometry: {
@@ -61,17 +70,20 @@ async function requestOsrm(
   coordinates: string,
   timeoutMs: number,
   includeAlternatives: boolean,
+  profile: RouteProfile = 'driving',
 ): Promise<OsrmResponse> {
   const params = new URLSearchParams({
     overview: 'full',
     geometries: 'geojson',
   });
   if (includeAlternatives) {
-    params.set('alternatives', '3');
+    params.set('alternatives', profile === 'foot' ? 'true' : '3');
     params.set('steps', 'false');
   }
 
-  const response = await fetch(`${OSRM_ENDPOINT}/${coordinates}?${params.toString()}`, {
+  const endpoint =
+    profile === 'foot' ? OSRM_FOOT_ENDPOINT : OSRM_DRIVING_ENDPOINT;
+  const response = await fetch(`${endpoint}/${coordinates}?${params.toString()}`, {
     method: 'GET',
     headers: {
       Accept: 'application/json',
@@ -86,6 +98,24 @@ async function requestOsrm(
   }
 
   return (await response.json()) as OsrmResponse;
+}
+
+/**
+ * Запитує OSRM відповідно до профілю. Для пішого профілю за потреби
+ * повторює запит до автомобільного сервера (час усе одно перерахуємо на 5 км/год).
+ */
+async function requestOsrmWithFallback(
+  coordinates: string,
+  timeoutMs: number,
+  includeAlternatives: boolean,
+  profile: RouteProfile,
+): Promise<OsrmResponse> {
+  try {
+    return await requestOsrm(coordinates, timeoutMs, includeAlternatives, profile);
+  } catch (error) {
+    if (profile !== 'foot') throw error;
+    return requestOsrm(coordinates, timeoutMs, includeAlternatives, 'driving');
+  }
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -128,6 +158,9 @@ export async function GET(request: Request): Promise<Response> {
 
   const extendedParam = searchParams.get('extended')?.toLowerCase();
   const isExtended = extendedParam === 'true' || extendedParam === '1';
+  const profileParam = searchParams.get('profile')?.toLowerCase();
+  const profile: RouteProfile = profileParam === 'foot' ? 'foot' : 'driving';
+  const isFoot = profile === 'foot';
 
   const viaCoordinates =
     hasViaLon && viaLon !== null && viaLat !== null ? `${viaLon},${viaLat};` : '';
@@ -145,12 +178,18 @@ export async function GET(request: Request): Promise<Response> {
       : [];
 
   try {
-    const basePromise = requestOsrm(coordinates, UPSTREAM_TIMEOUT_MS, true);
+    const basePromise = requestOsrmWithFallback(
+      coordinates,
+      UPSTREAM_TIMEOUT_MS,
+      true,
+      profile,
+    );
     const viaPromises = viaWaypoints.map((via) =>
-      requestOsrm(
+      requestOsrmWithFallback(
         `${lon1},${lat1};${via.lng},${via.lat};${lon2},${lat2}`,
         EXTENDED_ROUTE_TIMEOUT_MS,
         false,
+        profile,
       ),
     );
 
@@ -177,7 +216,15 @@ export async function GET(request: Request): Promise<Response> {
       mergedRoutes.push(...extractValidRoutes(viaResult.value));
     }
 
-    const routes = dedupeAndSortRoutes(mergedRoutes);
+    const normalizedRoutes = isFoot
+      ? mergedRoutes.map((route) => ({
+          ...route,
+          // Для пішоходів завжди рахуємо реалістичний час зі швидкістю 5 км/год,
+          // навіть якщо upstream повернув автомобільну швидкість.
+          duration: getWalkingDurationSeconds(route.distance),
+        }))
+      : mergedRoutes;
+    const routes = dedupeAndSortRoutes(normalizedRoutes);
 
     return Response.json(
       {
