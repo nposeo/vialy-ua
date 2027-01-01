@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureCollection, Geometry, LineString } from 'geojson';
-import { AlertTriangle, Coins, HelpCircle, Loader2 } from 'lucide-react';
+import { AlertTriangle, CircleDollarSign, HelpCircle, Loader2, Zap } from 'lucide-react';
 import AddEventModal from '@/components/AddEventModal';
 import AlertsLayer from '@/components/AlertsLayer';
 import AuthAccountButton from '@/components/AuthAccountButton';
@@ -1575,7 +1575,16 @@ export default function HomeClient() {
             title="Підтримати проєкт або ЗСУ"
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-amber-200 bg-amber-50/95 text-amber-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-95"
           >
-            <Coins className="h-5 w-5" aria-hidden="true" />
+            <CircleDollarSign className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPowerOutagesOpen(true)}
+            aria-label="Графіки відключення світла"
+            title="Графіки світла"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-yellow-200 bg-yellow-50/95 text-yellow-700 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.4)] backdrop-blur-md transition hover:border-yellow-300 hover:bg-yellow-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 active:scale-95"
+          >
+            <Zap className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
       )}

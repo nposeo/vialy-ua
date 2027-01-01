@@ -63,6 +63,15 @@ export default function FeedbackModal({ open, tgUsername, onClose }: FeedbackMod
         </div>
 
         <div className="space-y-3 px-4 py-4">
+          <div className="rounded-xl border border-sky-100 bg-sky-50 p-3.5">
+            <p className="text-sm font-bold text-slate-900">Прямий чат у Telegram</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Напишіть, що варто покращити на карті Vialy UA: неточні оцінки доріг,
+              перекриття, нові шари, зручність навігації. Відповідаємо на кожне
+              повідомлення.
+            </p>
+          </div>
+
           <a
             href={telegramUrl}
             target="_blank"
