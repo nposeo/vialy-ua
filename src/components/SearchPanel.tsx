@@ -326,7 +326,7 @@ function AddressField({
       </div>
 
       {showDropdown && (
-        <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-30 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10">
+        <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-50 overflow-visible rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10">
           {error ? (
             <div role="alert" className="flex items-start gap-2 px-3 py-3 text-xs text-red-600">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -353,7 +353,7 @@ function AddressField({
               id={`${id}-listbox`}
               role="listbox"
               aria-label={`Підказки адрес для поля «${label}»`}
-              className="max-h-64 overflow-y-auto p-1.5"
+              className="max-h-[min(42dvh,260px)] overflow-y-auto overscroll-contain rounded-xl p-1"
             >
               {results.map((item, index) => (
                 <li key={`${item.id}-${index}`} role="option" aria-selected={index === activeIndex}>
@@ -363,16 +363,18 @@ function AddressField({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => handleSelect(item)}
                     onMouseEnter={() => setActiveIndex(index)}
-                    className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
+                    className={`flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition ${
                       index === activeIndex ? 'bg-blue-50' : 'hover:bg-slate-50'
                     }`}
                   >
                     <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-slate-900">
+                      <span className="block truncate text-sm font-medium leading-tight text-slate-900">
                         {item.name}
                       </span>
-                      <span className="block truncate text-xs text-slate-500">{item.details}</span>
+                      <span className="mt-0.5 block truncate text-xs leading-tight text-slate-500">
+                        {item.details}
+                      </span>
                     </span>
                   </button>
                 </li>

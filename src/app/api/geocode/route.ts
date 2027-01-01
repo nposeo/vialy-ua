@@ -4,7 +4,7 @@ const PHOTON_ENDPOINT = 'https://photon.komoot.io/api/';
 const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 const USER_AGENT = 'VialyUA-App/1.0';
 const MIN_QUERY_LENGTH = 3;
-const MAX_RESULTS = 5;
+const MAX_RESULTS = 8;
 /** Зміщення пошуку до центру України, щоб Photon віддавав релевантні місцеві результати. */
 const UKRAINE_BIAS_LAT = '48.37';
 const UKRAINE_BIAS_LON = '31.16';

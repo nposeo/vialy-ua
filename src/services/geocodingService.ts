@@ -2,6 +2,7 @@ import type { GeocodingResult } from '@/types/road';
 
 const GEOCODE_ENDPOINT = '/api/geocode';
 const MIN_QUERY_LENGTH = 3;
+const MAX_RESULTS = 8;
 
 /**
  * Шукає адреси через серверний проксі `/api/geocode` (Photon із резервним
@@ -15,7 +16,7 @@ export async function searchAddresses(
   const trimmed = query.trim();
   if (trimmed.length < MIN_QUERY_LENGTH) return [];
 
-  const params = new URLSearchParams({ q: trimmed });
+  const params = new URLSearchParams({ q: trimmed, limit: String(MAX_RESULTS) });
 
   const response = await fetch(`${GEOCODE_ENDPOINT}?${params.toString()}`, {
     method: 'GET',
