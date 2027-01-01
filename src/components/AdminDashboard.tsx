@@ -19,7 +19,19 @@ import {
   type AdminRoadSegment,
 } from '@/lib/adminModeration';
 import { mapBridgeRow, type BridgeRow } from '@/lib/bridges';
+import {
+  getPowerQueueKey,
+  mapPowerQueueRow,
+  type PowerQueueRow,
+} from '@/lib/powerQueues';
 import { ROAD_EVENT_TYPE_META } from '@/types/event';
+import {
+  POWER_CITIES,
+  POWER_CITY_LABELS,
+  getPowerQueueLabel,
+  type PowerCity,
+  type PowerQueue,
+} from '@/types/power';
 import {
   BRIDGE_CITIES,
   BRIDGE_CITY_LABELS,
@@ -35,13 +47,14 @@ import {
 } from '@/types/bridge';
 import { getRatingColor, getRatingLabel } from '@/types/road';
 
-type TabId = 'reports' | 'events' | 'roads' | 'bridges' | 'settings';
+type TabId = 'reports' | 'events' | 'roads' | 'bridges' | 'power' | 'settings';
 
 interface AdminData {
   reports: AdminReport[];
   events: AdminEvent[];
   roads: AdminRoadSegment[];
   bridges: Bridge[];
+  powerQueues: PowerQueue[];
   settings: AppSettings;
 }
 
@@ -72,6 +85,7 @@ interface ActionPayload {
   rating?: number;
   reportsCount?: number;
   bridge?: unknown;
+  powerQueue?: unknown;
   settings?: unknown;
 }
 
@@ -141,6 +155,8 @@ export default function AdminDashboard() {
   const [bridgeDrafts, setBridgeDrafts] = useState<Record<string, BridgeDraft>>({});
   const [bridgeCityFilter, setBridgeCityFilter] = useState<'all' | BridgeCity>('all');
   const [syncingBridges, setSyncingBridges] = useState(false);
+  const [powerDrafts, setPowerDrafts] = useState<Record<string, string>>({});
+  const [powerCityFilter, setPowerCityFilter] = useState<'all' | PowerCity>('all');
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(() => ({
     ...DEFAULT_APP_SETTINGS,
   }));
@@ -157,6 +173,7 @@ export default function AdminDashboard() {
               events?: unknown;
               roads?: unknown;
               bridges?: unknown;
+              powerQueues?: unknown;
               settings?: unknown;
               error?: string;
             }
@@ -190,8 +207,12 @@ export default function AdminDashboard() {
         const bridgeRows = Array.isArray(payload.bridges)
           ? (payload.bridges as BridgeRow[])
           : [];
+        const powerQueueRows = Array.isArray(payload.powerQueues)
+          ? (payload.powerQueues as PowerQueueRow[])
+          : [];
         const loadedSettings = normalizeAppSettings(payload.settings);
         setBridgeDrafts({});
+        setPowerDrafts({});
         setSettingsDraft(loadedSettings);
         setData({
           reports: sortReportsForModeration(payload.reports as AdminReport[]),
@@ -200,6 +221,9 @@ export default function AdminDashboard() {
           bridges: bridgeRows
             .map((row) => mapBridgeRow(row))
             .filter((bridge): bridge is Bridge => bridge !== null),
+          powerQueues: powerQueueRows
+            .map((row) => mapPowerQueueRow(row))
+            .filter((queue): queue is PowerQueue => queue !== null),
           settings: loadedSettings,
         });
       } catch {
@@ -456,6 +480,99 @@ export default function AdminDashboard() {
     );
   }
 
+  function applyPowerQueueUpdate(updated: PowerQueue) {
+    const key = getPowerQueueKey(updated.city, updated.queue);
+    setPowerDrafts((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+    setData((previous) => {
+      if (!previous) return previous;
+      const exists = previous.powerQueues.some(
+        (queue) => queue.city === updated.city && queue.queue === updated.queue,
+      );
+      return {
+        ...previous,
+        powerQueues: exists
+          ? previous.powerQueues.map((queue) =>
+              queue.city === updated.city && queue.queue === updated.queue
+                ? updated
+                : queue,
+            )
+          : [...previous.powerQueues, updated],
+      };
+    });
+  }
+
+  function handlePowerScheduleDraftChange(queue: PowerQueue, value: string) {
+    const key = getPowerQueueKey(queue.city, queue.queue);
+    setPowerDrafts((previous) => ({ ...previous, [key]: value }));
+    setActionError(null);
+    setActionMessage(null);
+  }
+
+  function handleTogglePowerQueue(queue: PowerQueue) {
+    const key = getPowerQueueKey(queue.city, queue.queue);
+    const scheduleText = (powerDrafts[key] ?? queue.scheduleText ?? '').trim();
+    void performAction(
+      `power:${key}`,
+      {
+        action: 'update_power_queue',
+        city: queue.city,
+        queue: queue.queue,
+        hasPower: !queue.hasPower,
+        scheduleText,
+      },
+      (payload) => {
+        const updated = mapPowerQueueRow(payload.powerQueue as PowerQueueRow | undefined);
+        if (updated) {
+          applyPowerQueueUpdate(updated);
+          setActionMessage(
+            `${getPowerQueueLabel(updated.queue)} (${POWER_CITY_LABELS[updated.city]}): ${
+              updated.hasPower ? 'світло є' : 'світла немає'
+            }.`,
+          );
+        } else {
+          setActionMessage(
+            `${getPowerQueueLabel(queue.queue)} (${POWER_CITY_LABELS[queue.city]}) оновлено.`,
+          );
+          retryLoad();
+        }
+      },
+    );
+  }
+
+  function handleSavePowerSchedule(queue: PowerQueue, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const key = getPowerQueueKey(queue.city, queue.queue);
+    const scheduleText = (powerDrafts[key] ?? queue.scheduleText ?? '').trim();
+    void performAction(
+      `power:${key}`,
+      {
+        action: 'update_power_queue',
+        city: queue.city,
+        queue: queue.queue,
+        hasPower: queue.hasPower,
+        scheduleText,
+      },
+      (payload) => {
+        const updated = mapPowerQueueRow(payload.powerQueue as PowerQueueRow | undefined);
+        if (updated) {
+          applyPowerQueueUpdate(updated);
+          setActionMessage(
+            `Графік для ${getPowerQueueLabel(updated.queue)} (${POWER_CITY_LABELS[updated.city]}) збережено.`,
+          );
+        } else {
+          setActionMessage(
+            `Графік для ${getPowerQueueLabel(queue.queue)} (${POWER_CITY_LABELS[queue.city]}) оновлено.`,
+          );
+          retryLoad();
+        }
+      },
+    );
+  }
+
   async function handleSyncBridges() {
     if (syncingBridges || busyKey) return;
     setSyncingBridges(true);
@@ -616,6 +733,7 @@ export default function AdminDashboard() {
     events: [],
     roads: [],
     bridges: [],
+    powerQueues: [],
     settings: DEFAULT_APP_SETTINGS,
   };
   const closedBridgesCount = dashboard.bridges.filter(isBridgeClosed).length;
@@ -642,6 +760,12 @@ export default function AdminDashboard() {
       hideCount: true,
     },
     {
+      id: 'power',
+      label: '⚡ Світло (Черги)',
+      count: dashboard.powerQueues.length,
+      hideCount: true,
+    },
+    {
       id: 'settings',
       label: '⚙️ Налаштування та донати',
       count: 5,
@@ -650,6 +774,9 @@ export default function AdminDashboard() {
   ];
   const filteredBridges = dashboard.bridges.filter(
     (bridge) => bridgeCityFilter === 'all' || bridge.city === bridgeCityFilter,
+  );
+  const filteredPowerQueues = dashboard.powerQueues.filter(
+    (queue) => powerCityFilter === 'all' || queue.city === powerCityFilter,
   );
 
   return (
@@ -690,7 +817,7 @@ export default function AdminDashboard() {
       <div
         role="tablist"
         aria-label="Розділи адмін-панелі"
-        className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5"
+        className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3"
       >
         {tabs.map((tab) => {
           const selected = activeTab === tab.id;
@@ -1446,6 +1573,176 @@ export default function AdminDashboard() {
                                 : 'Зберегти статус мосту'}
                           </button>
                         </div>
+                      </div>
+                    </form>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      ) : null}
+
+      {activeTab === 'power' ? (
+        <section
+          id="admin-panel-power"
+          role="tabpanel"
+          aria-labelledby="admin-tab-power"
+          className="space-y-4"
+        >
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="flex items-center gap-1.5 text-base font-extrabold text-white">
+              <span aria-hidden="true">⚡</span>
+              <span>Світло (Черги)</span>
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              Тумблер одразу перемикає <span className="font-mono text-slate-300">has_power</span>{' '}
+              для вибраної черги й миттєво оновлює віджет на карті. Години відключення
+              зберігаються в <span className="font-mono text-slate-300">schedule_text</span>.
+            </p>
+            <p className="mt-1.5 text-xs text-slate-400">
+              Усього черг: <span className="font-bold text-slate-200">{dashboard.powerQueues.length}</span>
+              {' · '}
+              <span className="font-bold text-amber-300">
+                зі світлом: {dashboard.powerQueues.filter((queue) => queue.hasPower).length}
+              </span>
+              {' · '}
+              <span className="font-bold text-slate-300">
+                без світла: {dashboard.powerQueues.filter((queue) => !queue.hasPower).length}
+              </span>
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Фільтр черг світла за містом"
+            className="flex flex-wrap gap-2"
+          >
+            {(
+              [
+                { value: 'all', label: 'Усі міста' },
+                ...POWER_CITIES.map((item) => ({
+                  value: item,
+                  label: POWER_CITY_LABELS[item],
+                })),
+              ] as Array<{ value: 'all' | PowerCity; label: string }>
+            ).map((item) => {
+              const active = powerCityFilter === item.value;
+              const count =
+                item.value === 'all'
+                  ? dashboard.powerQueues.length
+                  : dashboard.powerQueues.filter((queue) => queue.city === item.value).length;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPowerCityFilter(item.value)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                    active
+                      ? 'border-amber-400 bg-amber-500/20 text-white'
+                      : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span className="rounded-full bg-slate-800 px-1.5 text-[10px] font-extrabold text-slate-300">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {dashboard.powerQueues.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Черг світла ще немає в базі. Застосуйте міграцію{' '}
+              <span className="font-mono text-slate-300">20270102_power_queues.sql</span> у
+              Supabase.
+            </div>
+          ) : filteredPowerQueues.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Для вибраного міста черг немає.
+            </div>
+          ) : (
+            <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredPowerQueues.map((queue) => {
+                const key = getPowerQueueKey(queue.city, queue.queue);
+                const scheduleValue = powerDrafts[key] ?? queue.scheduleText ?? '';
+                const busy = busyKey === `power:${key}`;
+                const hasChanges =
+                  scheduleValue.trim() !== (queue.scheduleText ?? '').trim();
+                return (
+                  <li
+                    key={key}
+                    className={`rounded-2xl border p-4 ${
+                      queue.hasPower
+                        ? 'border-amber-400/40 bg-amber-500/10'
+                        : 'border-slate-700 bg-slate-950/60'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-white">
+                          {getPowerQueueLabel(queue.queue)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                          {POWER_CITY_LABELS[queue.city]}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={queue.hasPower}
+                        aria-label={`${getPowerQueueLabel(queue.queue)}, ${POWER_CITY_LABELS[queue.city]}: перемкнути світло`}
+                        disabled={busyKey !== null}
+                        onClick={() => handleTogglePowerQueue(queue)}
+                        className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-extrabold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-60 ${
+                          queue.hasPower
+                            ? 'border-amber-300 bg-amber-400 text-slate-950 hover:bg-amber-300'
+                            : 'border-slate-600 bg-slate-800 text-slate-300 hover:border-slate-500 hover:bg-slate-700'
+                        }`}
+                      >
+                        <span aria-hidden="true" className={queue.hasPower ? '' : 'opacity-50 grayscale'}>
+                          ⚡
+                        </span>
+                        <span>{queue.hasPower ? 'Світло є' : 'Немає світла'}</span>
+                      </button>
+                    </div>
+
+                    <form
+                      onSubmit={(event) => handleSavePowerSchedule(queue, event)}
+                      className="mt-3 border-t border-slate-700/60 pt-3"
+                    >
+                      <label
+                        htmlFor={`power-schedule-${key}`}
+                        className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+                      >
+                        Години відключення / примітка
+                      </label>
+                      <input
+                        id={`power-schedule-${key}`}
+                        type="text"
+                        maxLength={120}
+                        value={scheduleValue}
+                        onChange={(event) =>
+                          handlePowerScheduleDraftChange(queue, event.target.value)
+                        }
+                        placeholder="Напр. 08:00–11:00, 17:00–20:00"
+                        disabled={busyKey !== null}
+                        className="h-10 w-full rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 text-xs text-slate-100 placeholder:text-slate-600 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30 disabled:opacity-60"
+                      />
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[10px] text-slate-500">
+                          Оновлено: {formatDateTime(queue.updatedAt)}
+                        </p>
+                        <button
+                          type="submit"
+                          disabled={busyKey !== null || !hasChanges}
+                          className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-sky-500 px-3.5 text-xs font-bold text-white transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {busy ? 'Збереження…' : 'Зберегти графік'}
+                        </button>
                       </div>
                     </form>
                   </li>

@@ -31,7 +31,13 @@ import {
   parseAppSettingsRows,
   type AppSettings,
 } from '@/lib/appSettings';
+import {
+  isMissingPowerQueuesTable,
+  mapPowerQueueRow,
+  type PowerQueueRow,
+} from '@/lib/powerQueues';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
+import type { PowerQueue } from '@/types/power';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
@@ -113,20 +119,27 @@ export async function GET(request: NextRequest) {
     const admin = getSupabaseAdmin();
     const geo = await loadRoadsGeo();
 
-    const [reportsResult, eventsResult, ratingsResult, bridgesResult, settingsResult] =
-      await Promise.all([
-        admin
-          .from('road_reports')
-          .select(
-            'id, road_id, rating, comment, created_at, author_nickname, reports_flag, is_hidden, helpful_votes',
-          )
-          .order('created_at', { ascending: false })
-          .limit(50),
-        admin.from('road_events').select('*').order('created_at', { ascending: false }),
-        admin.from('road_ratings').select('road_id, rating, reports_count'),
-        admin.from('bridges').select('*').order('city').order('name'),
-        admin.from('app_settings').select('key, value'),
-      ]);
+    const [
+      reportsResult,
+      eventsResult,
+      ratingsResult,
+      bridgesResult,
+      settingsResult,
+      powerQueuesResult,
+    ] = await Promise.all([
+      admin
+        .from('road_reports')
+        .select(
+          'id, road_id, rating, comment, created_at, author_nickname, reports_flag, is_hidden, helpful_votes',
+        )
+        .order('created_at', { ascending: false })
+        .limit(50),
+      admin.from('road_events').select('*').order('created_at', { ascending: false }),
+      admin.from('road_ratings').select('road_id, rating, reports_count'),
+      admin.from('bridges').select('*').order('city').order('name'),
+      admin.from('app_settings').select('key, value'),
+      admin.from('power_queues').select('*').order('city').order('queue'),
+    ]);
 
     if (reportsResult.error) throw reportsResult.error;
     if (eventsResult.error) throw eventsResult.error;
@@ -157,6 +170,19 @@ export async function GET(request: NextRequest) {
     const bridges = bridgeRows
       .map((row) => mapBridgeRow(row))
       .filter((bridge): bridge is NonNullable<typeof bridge> => bridge !== null);
+
+    let powerQueueRows: PowerQueueRow[] = [];
+    if (powerQueuesResult.error) {
+      if (!isMissingPowerQueuesTable(powerQueuesResult.error)) {
+        throw powerQueuesResult.error;
+      }
+    } else {
+      powerQueueRows = (powerQueuesResult.data ?? []) as PowerQueueRow[];
+    }
+
+    const powerQueues = powerQueueRows
+      .map((row) => mapPowerQueueRow(row))
+      .filter((queue): queue is PowerQueue => queue !== null);
 
     const reports = sortReportsForModeration(
       ((reportsResult.data ?? []) as AdminReportRow[])
@@ -191,7 +217,7 @@ export async function GET(request: NextRequest) {
     const roads = buildRoadSegmentCatalog(geo.features, ratingOverrides);
 
     return NextResponse.json(
-      { reports, events, roads, bridges, settings },
+      { reports, events, roads, bridges, settings, powerQueues },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
@@ -374,6 +400,65 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json(
         { ok: true, action: 'update_bridge', bridge },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (parsed.action === 'update_power_queue') {
+      const { data: existingRow, error: findError } = await admin
+        .from('power_queues')
+        .select('*')
+        .eq('city', parsed.city)
+        .eq('queue', parsed.queue)
+        .maybeSingle();
+      if (findError) {
+        if (isMissingPowerQueuesTable(findError)) {
+          return jsonError(
+            'Таблиця черг світла ще не створена. Застосуйте міграцію 20270102_power_queues.sql.',
+            503,
+          );
+        }
+        throw findError;
+      }
+
+      const existing = mapPowerQueueRow(existingRow as PowerQueueRow | null);
+      const nextHasPower = parsed.hasPower ?? existing?.hasPower ?? true;
+      const nextScheduleText =
+        parsed.scheduleText !== undefined
+          ? parsed.scheduleText
+          : existing?.scheduleText ?? null;
+
+      const { data, error } = await admin
+        .from('power_queues')
+        .upsert(
+          {
+            city: parsed.city,
+            queue: parsed.queue,
+            has_power: nextHasPower,
+            schedule_text: nextScheduleText,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'city,queue' },
+        )
+        .select('*')
+        .maybeSingle();
+      if (error) {
+        if (isMissingPowerQueuesTable(error)) {
+          return jsonError(
+            'Таблиця черг світла ще не створена. Застосуйте міграцію 20270102_power_queues.sql.',
+            503,
+          );
+        }
+        throw error;
+      }
+
+      const queue = mapPowerQueueRow(data as PowerQueueRow | null);
+      if (!queue) {
+        return jsonError('Не вдалося прочитати оновлений стан черги світла.', 500);
+      }
+
+      return NextResponse.json(
+        { ok: true, action: 'update_power_queue', powerQueue: queue },
         { headers: NO_STORE_HEADERS },
       );
     }

@@ -1,6 +1,12 @@
 /** Типи та чисті хелпери адмін-панелі (етап 10). */
 
 import type { AppSettings } from './appSettings';
+import {
+  MAX_POWER_SCHEDULE_LENGTH,
+  isPowerQueueCodeInput,
+  normalizePowerCity,
+} from './powerQueues.ts';
+import type { PowerCity, PowerQueueCode } from '@/types/power';
 
 const ADMIN_SETTING_KEYS = [
   'feedback_tg_username',
@@ -136,6 +142,14 @@ export type ParsedAdminAction =
       ok: true;
       action: 'update_settings';
       settings: AppSettings;
+    }
+  | {
+      ok: true;
+      action: 'update_power_queue';
+      city: PowerCity;
+      queue: PowerQueueCode;
+      hasPower: boolean | null;
+      scheduleText: string | null | undefined;
     }
   | { ok: false; error: string };
 
@@ -307,9 +321,56 @@ export function parseAdminActionPayload(payload: unknown): ParsedAdminAction {
     action !== 'delete_event' &&
     action !== 'update_road' &&
     action !== 'update_bridge' &&
-    action !== 'update_settings'
+    action !== 'update_settings' &&
+    action !== 'update_power_queue'
   ) {
     return { ok: false, error: 'Невідома дія адмін-панелі.' };
+  }
+
+  if (action === 'update_power_queue') {
+    const city = normalizePowerCity(payload.city ?? payload.powerCity);
+    if (!city) {
+      return { ok: false, error: 'Некоректне місто для черги світла.' };
+    }
+    const rawQueue = payload.queue ?? payload.queueCode ?? payload.queue_code;
+    const queue = isPowerQueueCodeInput(rawQueue);
+    if (!queue) {
+      return { ok: false, error: 'Некоректна черга світла.' };
+    }
+
+    let hasPower: boolean | null = null;
+    const rawHasPower = payload.hasPower ?? payload.has_power;
+    if (rawHasPower !== undefined) {
+      if (typeof rawHasPower !== 'boolean') {
+        return { ok: false, error: 'Некоректний стан світла.' };
+      }
+      hasPower = rawHasPower;
+    }
+
+    let scheduleText: string | null | undefined = undefined;
+    const rawSchedule = payload.scheduleText ?? payload.schedule_text;
+    if (rawSchedule !== undefined) {
+      if (rawSchedule === null) {
+        scheduleText = null;
+      } else if (typeof rawSchedule === 'string') {
+        const trimmed = rawSchedule.trim();
+        if (trimmed.length > MAX_POWER_SCHEDULE_LENGTH) {
+          return {
+            ok: false,
+            error: `Графік відключення не може бути довшим за ${MAX_POWER_SCHEDULE_LENGTH} символів.`,
+          };
+        }
+        scheduleText = trimmed.length > 0 ? trimmed : null;
+      } else {
+        return { ok: false, error: 'Некоректний графік відключення.' };
+      }
+    }
+
+    if (hasPower === null && scheduleText === undefined) {
+      return { ok: false, error: 'Не вказано зміни для черги світла.' };
+    }
+
+    return { ok: true, action, city, queue, hasPower, scheduleText };
   }
 
   if (action === 'update_settings') {

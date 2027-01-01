@@ -299,6 +299,11 @@ export default function HomeClient() {
   const [supportOpen, setSupportOpen] = useState(false);
   const [powerOutagesOpen, setPowerOutagesOpen] = useState(false);
   const [searchPanelCollapsed, setSearchPanelCollapsed] = useState(true);
+  const [deadReckoningRequest, setDeadReckoningRequest] = useState(0);
+  const handleStartDeadReckoningFromPanel = useCallback(() => {
+    setSearchPanelCollapsed(true);
+    setDeadReckoningRequest((request) => request + 1);
+  }, []);
   const handleDeadReckoningChange = useCallback((active: boolean) => {
     // Етап 19: на старті «Їхати без GPS» згортаємо велику картку маршруту.
     if (active) setSearchPanelCollapsed(true);
@@ -1370,6 +1375,7 @@ export default function HomeClient() {
         onMapCenterChange={setMapCenter}
         onDriverFixChange={handleDriverFixChange}
         onDeadReckoningChange={handleDeadReckoningChange}
+        deadReckoningRequest={deadReckoningRequest}
         searchPanelCollapsed={searchPanelCollapsed}
         paintActive={paintActive}
         paintSelectionMode={paintSelectionMode}
@@ -1424,6 +1430,7 @@ export default function HomeClient() {
         onOpenBridges={handleOpenBridges}
         closedBridgesCount={closedBridgesCount}
         onShowPoiOnMap={handleShowPoiOnMap}
+        onStartDeadReckoning={handleStartDeadReckoningFromPanel}
         isCollapsed={searchPanelCollapsed}
         onCollapsedChange={setSearchPanelCollapsed}
       />

@@ -97,6 +97,8 @@ interface SearchPanelProps {
   closedBridgesCount?: number;
   /** Центрує карту на POI, вибраному зі списку «по дорозі». */
   onShowPoiOnMap: (poi: RoutePoi) => void;
+  /** Запускає інерційну навігацію без GPS по обраному маршруту. */
+  onStartDeadReckoning?: () => void;
   /** Чи згорнута панель пошуку (контролюється батьківським компонентом). */
   isCollapsed: boolean;
   /** Повідомляє батьківському компоненту про згортання/розгортання панелі. */
@@ -445,6 +447,7 @@ function RouteSummary({
   fuelSettings,
   onFuelSettingsChange,
   onShowPoiOnMap,
+  onStartDeadReckoning,
   isAlternativeMode,
   altIndex,
   alternativeCount,
@@ -459,6 +462,7 @@ function RouteSummary({
   fuelSettings: FuelSettings;
   onFuelSettingsChange: (settings: FuelSettings) => void;
   onShowPoiOnMap: (poi: RoutePoi) => void;
+  onStartDeadReckoning?: () => void;
   isAlternativeMode: boolean;
   altIndex: number;
   alternativeCount: number;
@@ -547,6 +551,19 @@ function RouteSummary({
         <span aria-hidden="true">•</span>
         <span className="font-bold text-emerald-700">{formatFuelCost(fuelCost)}</span>
       </p>
+
+      {onStartDeadReckoning && (
+        <button
+          type="button"
+          onClick={onStartDeadReckoning}
+          className="mt-2.5 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-linear-to-r from-amber-400 to-orange-400 px-3 py-2.5 text-center text-sm font-extrabold leading-tight text-slate-950 shadow-[0_10px_24px_-10px_rgba(217,119,6,0.8)] transition hover:from-amber-300 hover:to-orange-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 active:scale-[0.99]"
+        >
+          <span aria-hidden="true" className="text-base leading-none">
+            🧭
+          </span>
+          <span>Їхати без GPS (РЭБ / Інерція)</span>
+        </button>
+      )}
 
       {closedBridgesWarning && (
         <div
@@ -803,6 +820,7 @@ export default function SearchPanel({
   onOpenBridges,
   closedBridgesCount = 0,
   onShowPoiOnMap,
+  onStartDeadReckoning,
   isCollapsed,
   onCollapsedChange,
 }: SearchPanelProps) {
@@ -1170,6 +1188,7 @@ export default function SearchPanel({
               fuelSettings={fuelSettings}
               onFuelSettingsChange={handleFuelSettingsChange}
               onShowPoiOnMap={onShowPoiOnMap}
+              onStartDeadReckoning={onStartDeadReckoning}
               isAlternativeMode={isAlternativeMode}
               altIndex={altIndex}
               alternativeCount={alternativeRoutes.length}

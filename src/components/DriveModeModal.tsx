@@ -567,12 +567,12 @@ export default function DriveModeModal({
       )}
 
       {phase === 'published' && publishedResult && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="drive-published-title"
-            className="vialy-event-modal w-full max-w-md rounded-2xl border border-emerald-500/40 bg-slate-950 p-5 text-white shadow-[0_24px_70px_-18px_rgba(0,0,0,0.85)]"
+            className="vialy-event-modal w-full max-w-sm mx-auto box-border overflow-hidden rounded-2xl border border-emerald-500/40 bg-slate-950 p-5 text-white shadow-[0_24px_70px_-18px_rgba(0,0,0,0.85)]"
           >
             <h2 id="drive-published-title" className="text-lg font-black">
               ✅ Звіт опубліковано

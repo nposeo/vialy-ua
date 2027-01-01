@@ -147,6 +147,8 @@ interface MapCanvasProps {
   onDriverFixChange?: (fix: DriverFix | null) => void;
   /** Повідомляє про старт/зупинку інерційної навігації без GPS. */
   onDeadReckoningChange?: (active: boolean) => void;
+  /** Лічильник запитів на запуск «Їхати без GPS» з картки маршруту. */
+  deadReckoningRequest?: number;
   /** Чи згорнута панель пошуку (під час розгорнутої плашка без GPS ховається). */
   searchPanelCollapsed?: boolean;
   /** Етап 15: режим «Оцінити відрізок» активний. */
@@ -1757,6 +1759,7 @@ export default function MapCanvas({
   onMapCenterChange,
   onDriverFixChange,
   onDeadReckoningChange,
+  deadReckoningRequest = 0,
   searchPanelCollapsed = true,
   paintActive = false,
   paintSelectionMode = 'route',
@@ -2469,6 +2472,14 @@ export default function MapCanvas({
     }
     enterDeadReckoning({ manual: true, initialProgressKm: startKm ?? 0 });
   }, [enterDeadReckoning]);
+
+  const lastDeadReckoningRequestRef = useRef(0);
+  useEffect(() => {
+    if (!deadReckoningRequest) return;
+    if (lastDeadReckoningRequestRef.current === deadReckoningRequest) return;
+    lastDeadReckoningRequestRef.current = deadReckoningRequest;
+    handleStartDeadReckoning();
+  }, [deadReckoningRequest, handleStartDeadReckoning]);
 
   const handleToggleDeadReckoningPause = useCallback(() => {
     const next = !drPausedRef.current;
