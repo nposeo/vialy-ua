@@ -9,6 +9,7 @@ import {
 import {
   getChatNickname,
   isMissingChatTable,
+  isRegisteredChatProfile,
   mapChatMessageRow,
   parseChatSendPayload,
   type ChatMessageRow,
@@ -129,7 +130,9 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * POST /api/chat — надсилання повідомлення без реєстрації.
+ * POST /api/chat — надсилання повідомлення лише зареєстрованими водіями
+ * (профіль у driver_profiles має прив'язку auth_user_id / email / phone /
+ * telegram_id / phantom_wallet).
  * Ліміти: 1 повідомлення / 15 секунд і 15 повідомлень / годину на device+IP.
  */
 export async function POST(request: NextRequest) {
@@ -227,18 +230,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 3. Позивний із driver_profiles (без обов'язкової реєстрації).
-    let profile: ChatProfileRow | null = null;
+    // 3. Перевірка реєстрації та позивного з driver_profiles.
+    // Читати чат можуть усі, писати — лише профілі з прив'язкою акаунта.
     const { data: profileData, error: profileError } = await admin
       .from('driver_profiles')
-      .select('device_id, nickname, reports_count')
+      .select(
+        'device_id, nickname, reports_count, auth_user_id, email, phone, telegram_id, phantom_wallet',
+      )
       .eq('device_id', deviceId)
       .abortSignal(AbortSignal.timeout(DB_TIMEOUT_MS))
       .maybeSingle();
     if (profileError) {
       console.error('Не вдалося прочитати профіль для чату:', profileError.message);
-    } else {
-      profile = (profileData as ChatProfileRow | null) ?? null;
+      return errorResponse('Не вдалося перевірити профіль водія. Спробуйте ще раз.', 500);
+    }
+    const profile = (profileData as ChatProfileRow | null) ?? null;
+    if (!isRegisteredChatProfile(profile)) {
+      return errorResponse(
+        'Щоб писати в чат водіїв, увійдіть в акаунт або зареєструйтеся.',
+        403,
+      );
     }
 
     const nickname = getChatNickname(profile);

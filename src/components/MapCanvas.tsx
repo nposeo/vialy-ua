@@ -29,7 +29,7 @@ import {
   buildTomTomTrafficTileUrl,
   type LocalTrafficCollection,
 } from '@/lib/traffic';
-import { TRAFFIC_COLORS, type TrafficReport } from '@/types/traffic';
+import { TRAFFIC_COLORS } from '@/types/traffic';
 import {
   LOCAL_ROADS_DEBOUNCE_MS,
   LOCAL_ROADS_MIN_ZOOM,
@@ -122,8 +122,6 @@ interface MapCanvasProps {
   showAlerts?: boolean;
   /** Етап 21: шар заторів і трафіку. */
   showTraffic?: boolean;
-  /** Активні позначки рівня трафіку водіїв. */
-  trafficReports?: readonly TrafficReport[];
   /** GeoJSON областей України (properties.name — назва області). */
   alertsRegions?: FeatureCollection<Geometry, { name?: string }> | null;
   /** Назви областей, де зараз активна тривога. */
@@ -370,17 +368,17 @@ const TRAFFIC_LOCAL_COLOR_EXPRESSION = [
 ] as unknown as ExpressionSpecification;
 
 /**
- * Колір векторних тайлів TomTom Orbis Traffic Flow:
- * relative_speed < 0.4 — затор, 0.4–0.7 — тягнучка, >= 0.7 — вільно;
- * закриті ділянки (road_closure) — темно-червоні.
+ * Колір векторних тайлів TomTom Traffic Flow:
+ * relative_speed (Orbis v2) або traffic_level (legacy v4) < 0.4 — затор,
+ * 0.4–0.7 — тягнучка, >= 0.7 — вільно; закриті ділянки (road_closure) — темно-червоні.
  */
 const TRAFFIC_TOMTOM_COLOR_EXPRESSION = [
   'case',
-  ['==', ['get', 'road_closure'], true],
+  ['any', ['==', ['get', 'road_closure'], true], ['==', ['get', 'road_closure'], 1]],
   '#7f1d1d',
   [
     'step',
-    ['coalesce', ['get', 'relative_speed'], 1],
+    ['coalesce', ['get', 'relative_speed'], ['get', 'traffic_level'], 1],
     TRAFFIC_COLORS.jam,
     TOMTOM_SLOW_SPEED_THRESHOLD,
     TRAFFIC_COLORS.slow,
@@ -959,34 +957,14 @@ function addBaseLayers(map: MapLibreMap): void {
   ];
 
   // Шар трафіку лежить поверх доріг, але під маршрутами та подіями.
-  const trafficLayers: LayerSpecification[] = [];
-  if (TOMTOM_TRAFFIC_TILE_URL) {
-    trafficLayers.push(
-      {
-        id: TRAFFIC_TOMTOM_LINE_LAYER,
-        type: 'line',
-        source: TRAFFIC_TOMTOM_SOURCE,
-        'source-layer': TOMTOM_TRAFFIC_SOURCE_LAYER,
-        filter: ['has', 'relative_speed'],
-        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': TRAFFIC_TOMTOM_COLOR_EXPRESSION,
-          'line-width': TRAFFIC_LINE_WIDTH_EXPRESSION,
-          'line-opacity': 0.85,
-        },
-      },
-      {
-        id: TRAFFIC_TOMTOM_ARROW_LAYER,
-        type: 'symbol',
-        source: TRAFFIC_TOMTOM_SOURCE,
-        'source-layer': TOMTOM_TRAFFIC_SOURCE_LAYER,
-        filter: ['has', 'relative_speed'],
-        layout: { ...TRAFFIC_ARROW_LAYOUT },
-        paint: { 'icon-opacity': 0.95 },
-      },
-    );
-  }
-  trafficLayers.push(
+  // Локальний fallback (події на дорогах + базові траси) йде під реальними
+  // тайлами TomTom Traffic Flow, які перекривають його там, де є покриття.
+  const tomtomTrafficFilter = [
+    'any',
+    ['has', 'relative_speed'],
+    ['has', 'traffic_level'],
+  ] as unknown as FilterSpecification;
+  const trafficLayers: LayerSpecification[] = [
     {
       id: TRAFFIC_LINE_LAYER,
       type: 'line',
@@ -1005,7 +983,33 @@ function addBaseLayers(map: MapLibreMap): void {
       layout: { ...TRAFFIC_ARROW_LAYOUT },
       paint: { 'icon-opacity': 0.95 },
     },
-  );
+  ];
+  if (TOMTOM_TRAFFIC_TILE_URL) {
+    trafficLayers.push(
+      {
+        id: TRAFFIC_TOMTOM_LINE_LAYER,
+        type: 'line',
+        source: TRAFFIC_TOMTOM_SOURCE,
+        'source-layer': TOMTOM_TRAFFIC_SOURCE_LAYER,
+        filter: tomtomTrafficFilter,
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': TRAFFIC_TOMTOM_COLOR_EXPRESSION,
+          'line-width': TRAFFIC_LINE_WIDTH_EXPRESSION,
+          'line-opacity': 0.85,
+        },
+      },
+      {
+        id: TRAFFIC_TOMTOM_ARROW_LAYER,
+        type: 'symbol',
+        source: TRAFFIC_TOMTOM_SOURCE,
+        'source-layer': TOMTOM_TRAFFIC_SOURCE_LAYER,
+        filter: tomtomTrafficFilter,
+        layout: { ...TRAFFIC_ARROW_LAYOUT },
+        paint: { 'icon-opacity': 0.95 },
+      },
+    );
+  }
 
   const layers: LayerSpecification[] = [
     ...roadLayers,
@@ -1948,7 +1952,6 @@ export default function MapCanvas({
   alertsRegions = null,
   activeAlertRegions = [],
   showTraffic = false,
-  trafficReports = [],
   highlightedCameraIds,
   routes,
   selectedRouteId,
@@ -2115,18 +2118,14 @@ export default function MapCanvas({
     [selectedRoute, routeQualitySegments, splitProgressKm],
   );
 
-  // Етап 21: локальний шар трафіку (головні дороги + активні ДТП/ремонти + позначки водіїв).
-  // Якщо задано ключ TomTom, локальний шар містить лише позначки водіїв поверх тайлів.
+  // Етап 21: локальний автоматичний шар трафіку (головні дороги + активні ДТП/ремонти).
+  // Працює як fallback під тайлами TomTom і показує події навіть поза їх покриттям.
   const localTrafficData = useMemo<LocalTrafficCollection>(() => {
     if (!showTraffic || !roads) {
       return { type: 'FeatureCollection', features: [] };
     }
-    const tomtomEnabled = TOMTOM_TRAFFIC_TILE_URL !== null;
-    return buildLocalTrafficData(roads.features, roadEvents, trafficReports, {
-      includeBaseline: !tomtomEnabled,
-      includeEvents: !tomtomEnabled,
-    });
-  }, [showTraffic, roads, roadEvents, trafficReports]);
+    return buildLocalTrafficData(roads.features, roadEvents);
+  }, [showTraffic, roads, roadEvents]);
 
   // Етап 15: передпрогляд виділених у режимі «Оцінити відрізок» ділянок.
   const paintPreviewSegments = useMemo<
@@ -2189,7 +2188,6 @@ export default function MapCanvas({
     showCameras,
     showAlerts,
     showTraffic,
-    trafficReports,
     highlightedCameraIds,
     routes,
     selectedRouteId,
@@ -2229,7 +2227,6 @@ export default function MapCanvas({
       showCameras,
       showAlerts,
       showTraffic,
-      trafficReports,
       highlightedCameraIds,
       routes,
       selectedRouteId,

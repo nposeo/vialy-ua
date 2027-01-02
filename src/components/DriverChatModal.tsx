@@ -27,6 +27,10 @@ import {
 interface DriverChatModalProps {
   open: boolean;
   deviceId: string | null;
+  /** Чи увійшов водій в акаунт (писати в чат можуть лише зареєстровані). */
+  authenticated: boolean;
+  /** Відкрити модалку входу/реєстрації. */
+  onOpenAuth: () => void;
   onClose: () => void;
 }
 
@@ -60,7 +64,13 @@ function formatChatTime(iso: string): string {
     : DATE_TIME_FORMATTER.format(date);
 }
 
-export default function DriverChatModal({ open, deviceId, onClose }: DriverChatModalProps) {
+export default function DriverChatModal({
+  open,
+  deviceId,
+  authenticated,
+  onOpenAuth,
+  onClose,
+}: DriverChatModalProps) {
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -380,6 +390,26 @@ export default function DriverChatModal({ open, deviceId, onClose }: DriverChatM
           )}
         </div>
 
+        {!authenticated ? (
+          <div className="border-t border-slate-200 bg-white px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5">
+              <p className="min-w-0 flex-1 text-xs font-semibold leading-snug text-sky-900">
+                Щоб писати в чат водіїв, увійдіть в акаунт
+              </p>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-sky-600 px-3 text-xs font-bold text-white transition hover:bg-sky-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              >
+                👤 Увійти або зареєструватися
+              </button>
+            </div>
+            <p className="mt-2 text-[10px] leading-relaxed text-slate-400">
+              Читати повідомлення можуть усі водії. Заборонені посилання, реклама,
+              телефони й мат. 3 скарги приховують повідомлення.
+            </p>
+          </div>
+        ) : (
         <form
           onSubmit={handleSend}
           className="space-y-2 border-t border-slate-200 bg-white px-4 py-3"
@@ -460,10 +490,11 @@ export default function DriverChatModal({ open, deviceId, onClose }: DriverChatM
             {remaining < 40 ? ' · ліміт символів' : ''}
           </p>
           <p className="text-[10px] leading-relaxed text-slate-400">
-            Без реєстрації: ви пишете як водій зі своїм позивним. Заборонені посилання,
+            Ви пишете як зареєстрований водій зі своїм позивним. Заборонені посилання,
             реклама, телефони й мат. 3 скарги приховують повідомлення.
           </p>
         </form>
+        )}
       </div>
     </div>
   );

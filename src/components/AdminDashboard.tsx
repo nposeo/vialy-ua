@@ -12,6 +12,7 @@ import {
   type AppSettingKey,
 } from '@/lib/appSettings';
 import {
+  isRegisteredDriverUser,
   searchRoadSegments,
   sortChatForModeration,
   sortReportsForModeration,
@@ -175,6 +176,9 @@ export default function AdminDashboard() {
   const [powerDrafts, setPowerDrafts] = useState<Record<string, string>>({});
   const [powerCityFilter, setPowerCityFilter] = useState<'all' | PowerCity>('all');
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
+  const [userFilter, setUserFilter] = useState<'registered' | 'anonymous' | 'all'>(
+    'registered',
+  );
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(() => ({
     ...DEFAULT_APP_SETTINGS,
   }));
@@ -871,6 +875,14 @@ export default function AdminDashboard() {
     settings: DEFAULT_APP_SETTINGS,
   };
   const closedBridgesCount = dashboard.bridges.filter(isBridgeClosed).length;
+  const registeredUsers = dashboard.users.filter(isRegisteredDriverUser);
+  const anonymousUsers = dashboard.users.filter((user) => !isRegisteredDriverUser(user));
+  const filteredUsers =
+    userFilter === 'registered'
+      ? registeredUsers
+      : userFilter === 'anonymous'
+        ? anonymousUsers
+        : dashboard.users;
   const tabs: Array<{ id: TabId; label: string; count: number; hideCount?: boolean }> = [
     {
       id: 'reports',
@@ -2075,11 +2087,59 @@ export default function AdminDashboard() {
               <span>Користувачі</span>
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              Усі водії з таблиці{' '}
+              Водії з таблиці{' '}
               <span className="font-mono text-slate-300">driver_profiles</span>, відсортовані
-              за балами. Блокування забороняє повідомлення в чаті, видалення прибирає профіль
-              із бази назавжди.
+              за балами. Зареєстровані — профілі з прив’язкою акаунта (auth, email, телефон,
+              Telegram або Phantom). Блокування забороняє повідомлення в чаті, видалення
+              прибирає профіль із бази назавжди.
             </p>
+            <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Фільтр користувачів">
+              <button
+                type="button"
+                aria-pressed={userFilter === 'registered'}
+                onClick={() => setUserFilter('registered')}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                  userFilter === 'registered'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                    : 'border-slate-700 bg-slate-950/50 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                Зареєстровані
+                <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 text-[10px] tabular-nums">
+                  {registeredUsers.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={userFilter === 'anonymous'}
+                onClick={() => setUserFilter('anonymous')}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                  userFilter === 'anonymous'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                    : 'border-slate-700 bg-slate-950/50 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                Анонімні гості
+                <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 text-[10px] tabular-nums">
+                  {anonymousUsers.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={userFilter === 'all'}
+                onClick={() => setUserFilter('all')}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                  userFilter === 'all'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                    : 'border-slate-700 bg-slate-950/50 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                Усі
+                <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 text-[10px] tabular-nums">
+                  {dashboard.users.length}
+                </span>
+              </button>
+            </div>
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -2120,18 +2180,22 @@ export default function AdminDashboard() {
             <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
               Користувачів ще немає в базі.
             </div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              {userFilter === 'registered'
+                ? 'Зареєстрованих користувачів ще немає.'
+                : 'Анонімних гостей немає.'}
+            </div>
           ) : (
             <ul className="grid gap-3 lg:grid-cols-2">
-              {dashboard.users.map((user) => {
+              {filteredUsers.map((user) => {
                 const banning = busyKey === `user-ban:${user.deviceId}`;
                 const deleting = busyKey === `user-delete:${user.deviceId}`;
                 const rank = getDriverRank(user.reportsCount);
                 const walletShort = user.phantomWallet
                   ? `${user.phantomWallet.slice(0, 4)}…${user.phantomWallet.slice(-4)}`
                   : null;
-                const hasLinks = Boolean(
-                  user.email || user.phone || user.telegramUsername || user.phantomWallet,
-                );
+                const hasLinks = isRegisteredDriverUser(user);
                 return (
                   <li
                     key={user.deviceId}
@@ -2174,6 +2238,14 @@ export default function AdminDashboard() {
                     </dl>
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
+                      {user.authUserId ? (
+                        <span
+                          title={user.authUserId}
+                          className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-bold text-emerald-200"
+                        >
+                          🔐 Акаунт
+                        </span>
+                      ) : null}
                       {user.email ? (
                         <span className="max-w-full truncate rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-200">
                           📧 {user.email}
@@ -2187,6 +2259,10 @@ export default function AdminDashboard() {
                       {user.telegramUsername ? (
                         <span className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-bold text-cyan-200">
                           Telegram @{user.telegramUsername.replace(/^@/, '')}
+                        </span>
+                      ) : user.telegramId ? (
+                        <span className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-bold text-cyan-200">
+                          Telegram ID {user.telegramId}
                         </span>
                       ) : null}
                       {walletShort ? (

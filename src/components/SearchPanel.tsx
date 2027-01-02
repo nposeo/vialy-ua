@@ -21,7 +21,6 @@ import {
   Circle,
   Clock,
   Flag,
-  Footprints,
   Loader2,
   MapPin,
   MousePointerClick,
@@ -820,14 +819,10 @@ function RouteSummary({
   );
 }
 
+// Пішохідний режим тимчасово приховано з UI (маршрутизація та API лишаються сумісними).
 const MODE_OPTIONS: Array<{ value: RouteMode; label: string; hint: string }> = [
   { value: 'fast', label: '⚡ Швидкий', hint: 'Найшвидший маршрут за часом OSRM' },
   { value: 'comfort', label: '🛣️ Комфорт', hint: 'В обхід розбитих і критичних ділянок' },
-  {
-    value: 'foot',
-    label: 'Пішки',
-    hint: 'Піший маршрут: час розраховано для середньої швидкості 5 км/год',
-  },
 ];
 
 export default function SearchPanel({
@@ -1137,14 +1132,7 @@ export default function SearchPanel({
                         : 'text-slate-500 hover:text-slate-700'
                     }`}
                   >
-                    {option.value === 'foot' ? (
-                      <span className="inline-flex items-center justify-center gap-1">
-                        <Footprints className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>{option.label}</span>
-                      </span>
-                    ) : (
-                      option.label
-                    )}
+                    {option.label}
                   </button>
                 );
               })}

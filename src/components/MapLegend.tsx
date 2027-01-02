@@ -159,9 +159,6 @@ export default function MapLegend({
               Затор
             </span>
           </div>
-          <p className="mt-1 text-[10px] leading-snug text-slate-500">
-            Стрілки показують напрямок руху. Позначити рівень можна кнопкою 🚦.
-          </p>
         </div>
       )}
 

@@ -25,6 +25,32 @@ export interface ChatProfileRow {
   device_id?: unknown;
   nickname?: unknown;
   reports_count?: unknown;
+  auth_user_id?: unknown;
+  email?: unknown;
+  phone?: unknown;
+  telegram_id?: unknown;
+  phantom_wallet?: unknown;
+}
+
+function hasProfileValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value);
+  return false;
+}
+
+/**
+ * Чи прив'язаний профіль водія до зареєстрованого акаунта.
+ * Писати в чат дозволено лише таким користувачам; читати — усім.
+ */
+export function isRegisteredChatProfile(profile: ChatProfileRow | null | undefined): boolean {
+  if (!profile || typeof profile !== 'object') return false;
+  return (
+    hasProfileValue(profile.auth_user_id) ||
+    hasProfileValue(profile.email) ||
+    hasProfileValue(profile.phone) ||
+    hasProfileValue(profile.telegram_id) ||
+    hasProfileValue(profile.phantom_wallet)
+  );
 }
 
 function toNonNegativeInt(value: unknown): number {

@@ -27,7 +27,6 @@ import MapLegend from '@/components/MapLegend';
 import PaintRoadMode from '@/components/PaintRoadMode';
 import PowerOutageModal from '@/components/PowerOutageModal';
 import SupportModal from '@/components/SupportModal';
-import TrafficReportModal from '@/components/TrafficReportModal';
 import {
   DEFAULT_APP_SETTINGS,
   normalizeAppSettings,
@@ -60,9 +59,6 @@ import {
   type LinkedAccounts,
 } from '@/services/authService';
 import { fetchRoadRatings, submitRoadReport } from '@/services/ratingsService';
-import { createTrafficReport, fetchTrafficReports } from '@/services/trafficService';
-import { findNearestRoad } from '@/lib/traffic';
-import type { TrafficLevel, TrafficReport } from '@/types/traffic';
 import type { PublishDriveSessionResult } from '@/services/driveModeService';
 import type { DriverFix } from '@/services/navigationService';
 import {
@@ -331,9 +327,8 @@ export default function HomeClient() {
   > | null>(null);
   const [activeAlertRegions, setActiveAlertRegions] = useState<string[]>([]);
 
-  // Етап 21: шар заторів/трафіку і позначки рівня трафіку водіїв.
+  // Етап 21: автоматичний шар заторів/трафіку (TomTom Traffic Flow + події на дорогах).
   const [showTraffic, setShowTraffic] = useState(false);
-  const [trafficReports, setTrafficReports] = useState<TrafficReport[]>([]);
 
   // Живі події на дорогах (етап 7) і центр карти для публікації без GPS.
   const [roadEvents, setRoadEvents] = useState<RoadEvent[]>([]);
@@ -601,30 +596,6 @@ export default function HomeClient() {
     };
   }, []);
 
-  // Трафік: активні позначки водіїв (діють 60 хв) через /api/traffic; періодично
-  // оновлюємо, щоб прострочені позначки зникали без перезавантаження сторінки.
-  useEffect(() => {
-    let active = true;
-
-    const refresh = () => {
-      fetchTrafficReports()
-        .then((reports) => {
-          if (active) setTrafficReports(reports);
-        })
-        .catch(() => {
-          // Позначки трафіку — додаткова інформація: без мережі карта працює й так.
-        });
-    };
-
-    refresh();
-    const timer = window.setInterval(refresh, 60_000);
-
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
   // Мости: завантажуємо стан через /api/bridges (серверний Supabase) і періодично
   // оновлюємо (Cron @mostykyiv пише зміни кожні 5 хвилин, тож клієнт підтягує свіжі
   // статуси без перезавантаження незалежно від браузерного клієнта Supabase).
@@ -719,47 +690,8 @@ export default function HomeClient() {
     [deviceId],
   );
 
-  const handlePublishTrafficReport = useCallback(
-    async (input: {
-      level: TrafficLevel;
-      lat: number;
-      lng: number;
-      websiteUrl?: string;
-    }): Promise<TrafficReport> => {
-      const currentDeviceId = deviceId ?? getOrCreateDeviceId();
-      const nearest =
-        roads && roads.features.length > 0
-          ? findNearestRoad(roads.features, input.lat, input.lng)
-          : null;
-      const report = await createTrafficReport({
-        level: input.level,
-        lat: input.lat,
-        lng: input.lng,
-        roadId: nearest?.roadId ?? null,
-        deviceId: currentDeviceId,
-        websiteUrl: input.websiteUrl,
-      });
-
-      setTrafficReports((previous) => [
-        report,
-        ...previous.filter((item) => item.id !== report.id),
-      ]);
-      // Після публікації одразу вмикаємо шар трафіку, щоб водій побачив позначку.
-      setShowTraffic(true);
-
-      return report;
-    },
-    [deviceId, roads],
-  );
-
   const handleToggleTraffic = useCallback((show: boolean) => {
     setShowTraffic(show);
-    if (!show) return;
-    fetchTrafficReports()
-      .then((reports) => setTrafficReports(reports))
-      .catch(() => {
-        // Якщо мережа відсутня, залишаємо вже завантажені позначки.
-      });
   }, []);
 
   const handleVoteRoadEvent = useCallback(
@@ -1470,7 +1402,6 @@ export default function HomeClient() {
         showCameras={showCameras}
         showAlerts={showAlerts}
         showTraffic={showTraffic}
-        trafficReports={trafficReports}
         alertsRegions={alertsRegions}
         activeAlertRegions={activeAlertRegions}
         highlightedCameraIds={highlightedCameraIds}
@@ -1677,6 +1608,11 @@ export default function HomeClient() {
       <DriverChatModal
         open={driverChatOpen}
         deviceId={deviceId}
+        authenticated={Boolean(authUserId)}
+        onOpenAuth={() => {
+          setDriverChatOpen(false);
+          setAuthModalOpen(true);
+        }}
         onClose={() => setDriverChatOpen(false)}
       />
 
@@ -1744,9 +1680,6 @@ export default function HomeClient() {
       <div className="vialy-floating-actions vialy-bottom-dock fixed right-3 z-20 flex flex-col-reverse items-center gap-2.5">
         {!paintActive && (
           <AddEventModal mapCenter={mapCenter} onPublish={handlePublishRoadEvent} />
-        )}
-        {!paintActive && (
-          <TrafficReportModal mapCenter={mapCenter} onPublish={handlePublishTrafficReport} />
         )}
         {!paintActive && (
           <DriveModeModal

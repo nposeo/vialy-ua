@@ -1,4 +1,4 @@
-/** Рівні трафіку для шару заторів та позначок водіїв. */
+/** Рівні трафіку для автоматичного шару заторів. */
 
 export const TRAFFIC_LEVELS = ['free', 'slow', 'jam'] as const;
 
@@ -34,28 +34,6 @@ export const TRAFFIC_LEVEL_META: Record<TrafficLevel, TrafficLevelMeta> = {
   },
 };
 
-/** Скільки хвилин позначка водія залишається активною. */
-export const TRAFFIC_REPORT_TTL_MINUTES = 60;
-
-export interface TrafficReport {
-  id: number;
-  level: TrafficLevel;
-  lat: number;
-  lng: number;
-  roadId: string | null;
-  createdAt: string;
-  expiresAt: string;
-  deviceId: string | null;
-}
-
 export function isTrafficLevel(value: unknown): value is TrafficLevel {
   return typeof value === 'string' && (TRAFFIC_LEVELS as readonly string[]).includes(value);
-}
-
-export function isTrafficReportActive(
-  report: TrafficReport,
-  nowMs: number = Date.now(),
-): boolean {
-  const expiresMs = new Date(report.expiresAt).getTime();
-  return Number.isFinite(expiresMs) && expiresMs > nowMs;
 }

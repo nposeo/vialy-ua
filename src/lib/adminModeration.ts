@@ -73,8 +73,10 @@ export interface AdminDriverUser {
   reportsCount: number;
   helpfulVotes: number;
   createdAt: string;
+  authUserId: string | null;
   email: string | null;
   phone: string | null;
+  telegramId: string | null;
   telegramUsername: string | null;
   phantomWallet: string | null;
   isBanned: boolean;
@@ -88,8 +90,10 @@ export interface AdminDriverUserRow {
   reports_count?: unknown;
   helpful_votes?: unknown;
   created_at?: unknown;
+  auth_user_id?: unknown;
   email?: unknown;
   phone?: unknown;
+  telegram_id?: unknown;
   telegram_username?: unknown;
   phantom_wallet?: unknown;
 }
@@ -298,6 +302,25 @@ function optionalText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/** Текстове або числове значення ідентифікатора (telegram_id, auth_user_id) у рядок. */
+function optionalIdText(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() ? value.trim() : null;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/** Чи профіль належить зареєстрованому користувачу (прив'язаний акаунт). */
+export function isRegisteredDriverUser(
+  user: Pick<
+    AdminDriverUser,
+    'authUserId' | 'email' | 'phone' | 'telegramId' | 'phantomWallet'
+  >,
+): boolean {
+  return Boolean(
+    user.authUserId || user.email || user.phone || user.telegramId || user.phantomWallet,
+  );
+}
+
 /** Нормалізує рядок driver_profiles для вкладки «Користувачі». */
 export function mapAdminDriverUserRow(
   row: AdminDriverUserRow | null | undefined,
@@ -318,8 +341,10 @@ export function mapAdminDriverUserRow(
     reportsCount: toNonNegativeInt(row.reports_count),
     helpfulVotes: toNonNegativeInt(row.helpful_votes),
     createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+    authUserId: optionalIdText(row.auth_user_id),
     email: optionalText(row.email),
     phone: optionalText(row.phone),
+    telegramId: optionalIdText(row.telegram_id),
     telegramUsername: optionalText(row.telegram_username),
     phantomWallet: optionalText(row.phantom_wallet),
     isBanned,
