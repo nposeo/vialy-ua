@@ -12,6 +12,8 @@ export const EVENT_RATE_LIMIT = 3;
 export const DRIVE_SESSION_RATE_LIMIT = 5;
 /** Максимум пакетних оцінок відрізка дороги з одного клієнта за вікно. */
 export const ROAD_PAINT_RATE_LIMIT = 6;
+/** Максимум позначок трафіку з одного клієнта за вікно. */
+export const TRAFFIC_RATE_LIMIT = 12;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

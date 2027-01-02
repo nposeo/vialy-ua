@@ -14,6 +14,10 @@ interface MapLegendProps {
   showAlerts?: boolean;
   /** Перемикач видимості шару тривог. */
   onToggleAlerts?: (show: boolean) => void;
+  /** Чи показаний шар заторів і трафіку. */
+  showTraffic?: boolean;
+  /** Перемикач видимості шару трафіку. */
+  onToggleTraffic?: (show: boolean) => void;
   /** Повідомлення про недоступність оцінок із Supabase (демонстраційний режим). */
   ratingsWarning?: string | null;
   /** Повторна спроба завантажити оцінки з бази. */
@@ -49,6 +53,8 @@ export default function MapLegend({
   onToggleCameras,
   showAlerts = false,
   onToggleAlerts,
+  showTraffic = false,
+  onToggleTraffic,
   ratingsWarning = null,
   onRetryRatings,
   className = '',
@@ -94,7 +100,7 @@ export default function MapLegend({
         </div>
       )}
 
-      {(onToggleCameras || onToggleAlerts) && (
+      {(onToggleCameras || onToggleAlerts || onToggleTraffic) && (
         <div className="mt-1.5 space-y-1 border-t border-slate-200 pt-1.5">
           {onToggleCameras && (
             <label className="vialy-legend-cameras flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold leading-tight text-slate-800">
@@ -121,6 +127,41 @@ export default function MapLegend({
               <span>Карта тривог</span>
             </label>
           )}
+
+          {onToggleTraffic && (
+            <label className="vialy-legend-traffic flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold leading-tight text-slate-800">
+              <input
+                type="checkbox"
+                checked={showTraffic}
+                onChange={(event) => onToggleTraffic(event.target.checked)}
+                className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-sky-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+              />
+              <span aria-hidden="true">🚦</span>
+              <span>Затори та трафік</span>
+            </label>
+          )}
+        </div>
+      )}
+
+      {showTraffic && onToggleTraffic && (
+        <div className="vialy-legend-traffic-scale mt-1.5 border-t border-slate-200 pt-1.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-medium text-slate-600">
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-3 rounded-full bg-emerald-500" aria-hidden="true" />
+              Вільно
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-3 rounded-full bg-amber-500" aria-hidden="true" />
+              Тягнучка
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-3 rounded-full bg-red-500" aria-hidden="true" />
+              Затор
+            </span>
+          </div>
+          <p className="mt-1 text-[10px] leading-snug text-slate-500">
+            Стрілки показують напрямок руху. Позначити рівень можна кнопкою 🚦.
+          </p>
         </div>
       )}
 

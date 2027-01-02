@@ -22,6 +22,15 @@ import {
 import { POI_TYPE_META, formatPoiMarkerLabel } from '@/lib/pois';
 import { applyUkrainianBaseLabels } from '@/lib/mapLabels';
 import {
+  TOMTOM_FREE_SPEED_THRESHOLD,
+  TOMTOM_SLOW_SPEED_THRESHOLD,
+  TOMTOM_TRAFFIC_SOURCE_LAYER,
+  buildLocalTrafficData,
+  buildTomTomTrafficTileUrl,
+  type LocalTrafficCollection,
+} from '@/lib/traffic';
+import { TRAFFIC_COLORS, type TrafficReport } from '@/types/traffic';
+import {
   LOCAL_ROADS_DEBOUNCE_MS,
   LOCAL_ROADS_MIN_ZOOM,
   LocalRoadsLoader,
@@ -111,6 +120,10 @@ interface MapCanvasProps {
   showCameras: boolean;
   /** Етап 18: шар повітряних тривог. */
   showAlerts?: boolean;
+  /** Етап 21: шар заторів і трафіку. */
+  showTraffic?: boolean;
+  /** Активні позначки рівня трафіку водіїв. */
+  trafficReports?: readonly TrafficReport[];
   /** GeoJSON областей України (properties.name — назва області). */
   alertsRegions?: FeatureCollection<Geometry, { name?: string }> | null;
   /** Назви областей, де зараз активна тривога. */
@@ -186,6 +199,23 @@ const ALERTS_SOURCE = 'alerts-regions';
 const ALERTS_FILL_LAYER = 'alerts-regions-fill';
 const ALERTS_LINE_LAYER = 'alerts-regions-line';
 const ALERT_LAYERS = [ALERTS_FILL_LAYER, ALERTS_LINE_LAYER] as const;
+
+const TRAFFIC_SOURCE = 'traffic-local';
+const TRAFFIC_TOMTOM_SOURCE = 'traffic-tomtom';
+const TRAFFIC_LINE_LAYER = 'traffic-local-line';
+const TRAFFIC_ARROW_LAYER = 'traffic-local-arrows';
+const TRAFFIC_TOMTOM_LINE_LAYER = 'traffic-tomtom-line';
+const TRAFFIC_TOMTOM_ARROW_LAYER = 'traffic-tomtom-arrows';
+const TRAFFIC_LAYERS = [
+  TRAFFIC_TOMTOM_LINE_LAYER,
+  TRAFFIC_TOMTOM_ARROW_LAYER,
+  TRAFFIC_LINE_LAYER,
+  TRAFFIC_ARROW_LAYER,
+] as const;
+const TRAFFIC_ARROW_ICON_ID = 'vialy-traffic-arrow';
+const TOMTOM_TRAFFIC_TILE_URL = buildTomTomTrafficTileUrl(
+  (process.env.NEXT_PUBLIC_TOMTOM_API_KEY ?? '').trim(),
+);
 
 const ROADS_GLOW_LAYER = 'roads-selected-glow';
 const ROADS_LINE_LAYERS = {
@@ -328,6 +358,78 @@ const ROAD_COLOR_EXPRESSION = [
   COLOR_ROAD_POOR,
 ] as unknown as ExpressionSpecification;
 
+/** Колір локального шару трафіку за рівнем (free/slow/jam). */
+const TRAFFIC_LOCAL_COLOR_EXPRESSION = [
+  'match',
+  ['get', 'level'],
+  'jam',
+  TRAFFIC_COLORS.jam,
+  'slow',
+  TRAFFIC_COLORS.slow,
+  TRAFFIC_COLORS.free,
+] as unknown as ExpressionSpecification;
+
+/**
+ * Колір векторних тайлів TomTom Orbis Traffic Flow:
+ * relative_speed < 0.4 — затор, 0.4–0.7 — тягнучка, >= 0.7 — вільно;
+ * закриті ділянки (road_closure) — темно-червоні.
+ */
+const TRAFFIC_TOMTOM_COLOR_EXPRESSION = [
+  'case',
+  ['==', ['get', 'road_closure'], true],
+  '#7f1d1d',
+  [
+    'step',
+    ['coalesce', ['get', 'relative_speed'], 1],
+    TRAFFIC_COLORS.jam,
+    TOMTOM_SLOW_SPEED_THRESHOLD,
+    TRAFFIC_COLORS.slow,
+    TOMTOM_FREE_SPEED_THRESHOLD,
+    TRAFFIC_COLORS.free,
+  ],
+] as unknown as ExpressionSpecification;
+
+const TRAFFIC_LINE_WIDTH_EXPRESSION = [
+  'interpolate',
+  ['linear'],
+  ['zoom'],
+  6,
+  1.5,
+  10,
+  3,
+  12,
+  5,
+  16,
+  7,
+] as unknown as ExpressionSpecification;
+
+const TRAFFIC_ARROW_SIZE_EXPRESSION = [
+  'interpolate',
+  ['linear'],
+  ['zoom'],
+  6,
+  0.35,
+  10,
+  0.45,
+  12,
+  0.55,
+  16,
+  0.7,
+] as unknown as ExpressionSpecification;
+
+/** Загальні layout-налаштування шару стрілок напрямку вздовж ліній трафіку. */
+const TRAFFIC_ARROW_LAYOUT = {
+  visibility: 'none',
+  'symbol-placement': 'line',
+  'symbol-spacing': 60,
+  'icon-image': TRAFFIC_ARROW_ICON_ID,
+  'icon-size': TRAFFIC_ARROW_SIZE_EXPRESSION,
+  'icon-rotation-alignment': 'map',
+  'icon-pitch-alignment': 'map',
+  'icon-allow-overlap': true,
+  'icon-ignore-placement': true,
+} as const;
+
 /**
  * Малює іконку камери автофіксації на offscreen-полотні (64×64, pixelRatio 2 → 32 px).
  * Активна (на маршруті) версія — більша, червона, з білою обводкою.
@@ -372,6 +474,35 @@ function createCameraIcon(active: boolean): ImageData | null {
   ctx.fill();
 
   return ctx.getImageData(0, 0, size, size);
+}
+
+/**
+ * Стрілка напрямку руху для шару трафіку (64×48, pixelRatio 2 → 32×24 px).
+ * Вказує праворуч (+X), а `symbol-placement: 'line'` + `icon-rotation-alignment: 'map'`
+ * повертають її вздовж напрямку лінії.
+ */
+function createTrafficArrowIcon(): ImageData | null {
+  const width = 64;
+  const height = 48;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.beginPath();
+  ctx.moveTo(16, 8);
+  ctx.lineTo(52, 24);
+  ctx.lineTo(16, 40);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#0f172a';
+  ctx.stroke();
+
+  return ctx.getImageData(0, 0, width, height);
 }
 
 /**
@@ -699,6 +830,10 @@ function addBaseLayers(map: MapLibreMap): void {
   if (driverIcon && !map.hasImage(DRIVER_ICON_ID)) {
     map.addImage(DRIVER_ICON_ID, driverIcon, { pixelRatio: 2 });
   }
+  const trafficArrowIcon = createTrafficArrowIcon();
+  if (trafficArrowIcon && !map.hasImage(TRAFFIC_ARROW_ICON_ID)) {
+    map.addImage(TRAFFIC_ARROW_ICON_ID, trafficArrowIcon, { pixelRatio: 2 });
+  }
 
   const routeOverlayIconSize = zoomInterpolate([
     [ROUTE_OVERLAY_MIN_ZOOM, 0.75],
@@ -735,6 +870,16 @@ function addBaseLayers(map: MapLibreMap): void {
   map.addSource(PAINT_PREVIEW_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(PAINT_ROUTE_SOURCE, { type: 'geojson', data: EMPTY_DATA });
   map.addSource(ALERTS_SOURCE, { type: 'geojson', data: EMPTY_DATA });
+  map.addSource(TRAFFIC_SOURCE, { type: 'geojson', data: EMPTY_DATA, tolerance: 0 });
+  if (TOMTOM_TRAFFIC_TILE_URL) {
+    map.addSource(TRAFFIC_TOMTOM_SOURCE, {
+      type: 'vector',
+      tiles: [TOMTOM_TRAFFIC_TILE_URL],
+      minzoom: 0,
+      maxzoom: 22,
+      attribution: 'Трафік © TomTom',
+    });
+  }
 
   const roadLayers: LayerSpecification[] = [
     {
@@ -813,8 +958,58 @@ function addBaseLayers(map: MapLibreMap): void {
     })),
   ];
 
+  // Шар трафіку лежить поверх доріг, але під маршрутами та подіями.
+  const trafficLayers: LayerSpecification[] = [];
+  if (TOMTOM_TRAFFIC_TILE_URL) {
+    trafficLayers.push(
+      {
+        id: TRAFFIC_TOMTOM_LINE_LAYER,
+        type: 'line',
+        source: TRAFFIC_TOMTOM_SOURCE,
+        'source-layer': TOMTOM_TRAFFIC_SOURCE_LAYER,
+        filter: ['has', 'relative_speed'],
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': TRAFFIC_TOMTOM_COLOR_EXPRESSION,
+          'line-width': TRAFFIC_LINE_WIDTH_EXPRESSION,
+          'line-opacity': 0.85,
+        },
+      },
+      {
+        id: TRAFFIC_TOMTOM_ARROW_LAYER,
+        type: 'symbol',
+        source: TRAFFIC_TOMTOM_SOURCE,
+        'source-layer': TOMTOM_TRAFFIC_SOURCE_LAYER,
+        filter: ['has', 'relative_speed'],
+        layout: { ...TRAFFIC_ARROW_LAYOUT },
+        paint: { 'icon-opacity': 0.95 },
+      },
+    );
+  }
+  trafficLayers.push(
+    {
+      id: TRAFFIC_LINE_LAYER,
+      type: 'line',
+      source: TRAFFIC_SOURCE,
+      layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': TRAFFIC_LOCAL_COLOR_EXPRESSION,
+        'line-width': TRAFFIC_LINE_WIDTH_EXPRESSION,
+        'line-opacity': 0.9,
+      },
+    },
+    {
+      id: TRAFFIC_ARROW_LAYER,
+      type: 'symbol',
+      source: TRAFFIC_SOURCE,
+      layout: { ...TRAFFIC_ARROW_LAYOUT },
+      paint: { 'icon-opacity': 0.95 },
+    },
+  );
+
   const layers: LayerSpecification[] = [
     ...roadLayers,
+    ...trafficLayers,
     {
       // Усі невибрані альтернативи сірим, строго під активним маршрутом.
       id: ALTERNATIVE_ROUTES_LAYER,
@@ -837,7 +1032,7 @@ function addBaseLayers(map: MapLibreMap): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#64748b',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 8, 16, 10],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 7, 16, 10],
         'line-opacity': 0.4,
       },
     },
@@ -863,7 +1058,7 @@ function addBaseLayers(map: MapLibreMap): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#0ea5e9',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 8, 16, 10],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 7, 16, 10],
         'line-opacity': 1,
       },
     },
@@ -1328,6 +1523,18 @@ function applyAlertsVisibility(map: MapLibreMap, visible: boolean): void {
   }
 }
 
+function applyLocalTrafficData(map: MapLibreMap, data: LocalTrafficCollection): void {
+  void getGeoJsonSource(map, TRAFFIC_SOURCE)?.setData(data as unknown as SourceData);
+}
+
+function applyTrafficVisibility(map: MapLibreMap, visible: boolean): void {
+  for (const layerId of TRAFFIC_LAYERS) {
+    if (map.getLayer(layerId)) {
+      map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
+    }
+  }
+}
+
 interface CameraPopupPayload {
   address: string;
   speedLimit: number | null;
@@ -1740,6 +1947,8 @@ export default function MapCanvas({
   showAlerts = false,
   alertsRegions = null,
   activeAlertRegions = [],
+  showTraffic = false,
+  trafficReports = [],
   highlightedCameraIds,
   routes,
   selectedRouteId,
@@ -1906,6 +2115,19 @@ export default function MapCanvas({
     [selectedRoute, routeQualitySegments, splitProgressKm],
   );
 
+  // Етап 21: локальний шар трафіку (головні дороги + активні ДТП/ремонти + позначки водіїв).
+  // Якщо задано ключ TomTom, локальний шар містить лише позначки водіїв поверх тайлів.
+  const localTrafficData = useMemo<LocalTrafficCollection>(() => {
+    if (!showTraffic || !roads) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+    const tomtomEnabled = TOMTOM_TRAFFIC_TILE_URL !== null;
+    return buildLocalTrafficData(roads.features, roadEvents, trafficReports, {
+      includeBaseline: !tomtomEnabled,
+      includeEvents: !tomtomEnabled,
+    });
+  }, [showTraffic, roads, roadEvents, trafficReports]);
+
   // Етап 15: передпрогляд виділених у режимі «Оцінити відрізок» ділянок.
   const paintPreviewSegments = useMemo<
     Array<{ id: string; color: string; coordinates: LngLatTuple[] }>
@@ -1966,6 +2188,8 @@ export default function MapCanvas({
     cameras,
     showCameras,
     showAlerts,
+    showTraffic,
+    trafficReports,
     highlightedCameraIds,
     routes,
     selectedRouteId,
@@ -1995,6 +2219,7 @@ export default function MapCanvas({
     onRoadSelect,
     onBackgroundClick,
     routeDisplayData,
+    localTrafficData,
   });
 
   useEffect(() => {
@@ -2003,6 +2228,8 @@ export default function MapCanvas({
       cameras,
       showCameras,
       showAlerts,
+      showTraffic,
+      trafficReports,
       highlightedCameraIds,
       routes,
       selectedRouteId,
@@ -2032,6 +2259,7 @@ export default function MapCanvas({
       onRoadSelect,
       onBackgroundClick,
       routeDisplayData,
+      localTrafficData,
     };
   });
 
@@ -3120,6 +3348,8 @@ export default function MapCanvas({
         applyCameraVisibility(map, current.showCameras);
         applyAlertsData(map, alertsRegionsRef.current, activeAlertRegionsRef.current);
         applyAlertsVisibility(map, current.showAlerts);
+        applyLocalTrafficData(map, current.localTrafficData);
+        applyTrafficVisibility(map, current.showTraffic);
         syncMarkers();
         syncEventMarkers();
         syncBridgeMarkers();
@@ -3670,6 +3900,19 @@ export default function MapCanvas({
     if (!map || !layersReadyRef.current) return;
     applyAlertsVisibility(map, showAlerts);
   }, [showAlerts]);
+
+  // Етап 21: оновлення локального шару трафіку та його видимості.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current) return;
+    applyLocalTrafficData(map, localTrafficData);
+  }, [localTrafficData]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !layersReadyRef.current) return;
+    applyTrafficVisibility(map, showTraffic);
+  }, [showTraffic]);
 
   useEffect(() => {
     syncMarkers();
